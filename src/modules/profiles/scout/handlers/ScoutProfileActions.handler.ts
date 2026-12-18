@@ -1,6 +1,26 @@
+import { PortfolioReviewService } from '../../../scout/services/PortfolioReview.service';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
-import { IAthlete } from '../../athlete/models/AthleteModel';
+import { AthleteModel, IAthlete } from '../../athlete/models/AthleteModel';
 import { IScout, ScoutModel } from '../model/ScoutProfile';
+
+
+
+export interface ScoutingQueueOptions {
+  userId: string;
+  page: number;
+  limit: number;
+}
+
+export interface ScoutingQueueResult {
+  payload: Record<string, unknown>[];
+  metadata: {
+    page: number;
+    pages: number;
+    totalCount: number;
+    prevPage: number | null;
+    nextPage: number | null;
+  };
+}
 
 export class ScoutProfileActionsHandler {
   Schema = ScoutModel;
@@ -59,5 +79,10 @@ export class ScoutProfileActionsHandler {
       console.error('[ScoutProfileActions] Error fetching favorited athletes:', error);
       throw new ErrorUtil('Failed to fetch favorited athletes', 500);
     }
+  }
+
+  /** Submitted portfolios available to this authenticated scout. */
+  async fetchScoutingQueue(options: ScoutingQueueOptions): Promise<ScoutingQueueResult> {
+    return new PortfolioReviewService().queue(options.userId, options.page, options.limit) as Promise<ScoutingQueueResult>;
   }
 }

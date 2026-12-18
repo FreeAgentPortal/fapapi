@@ -5,6 +5,7 @@ import User from '../modules/auth/model/User';
 import { AuthenticatedRequest } from '../types/AuthenticatedRequest';
 import { ErrorUtil } from './ErrorUtil';
 import { ModelMap } from '../utils/ModelMap';
+import logger from '../utils/logger';
 import { AuthActivityTracker } from '../modules/auth/handlers/AuthActivityTracker';
 
 export class AuthMiddleware {
@@ -17,16 +18,18 @@ export class AuthMiddleware {
    */
   static protect = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
-
+    // logger.debug({ authHeader }, '[AuthMiddleware] Authorization header received.');
     if (!authHeader) {
+      // logger.debug({ reqHeaders: req.headers }, '[AuthMiddleware] No authorization header provided.');
       throw new ErrorUtil('No authorization header provided.', 401);
-    }
+    } 
 
     if (authHeader.startsWith('Bearer ')) {
       await AuthMiddleware.verifyJwt(req, res, next);
     } else if (authHeader.startsWith('ApiKey ')) {
       await AuthMiddleware.verifyApiKey(req, res, next);
     } else {
+      // logger.debug({ reqHeaders: req.headers }, '[AuthMiddleware] Unsupported authentication method.');
       return res.status(401).json({ message: 'Unsupported authentication method.' });
     }
   });
@@ -36,8 +39,10 @@ export class AuthMiddleware {
       const service = req.headers['x-service-name'];
       const token = req.headers.authorization!.split(' ')[1];
       const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as JwtPayload;
+      //  logger.debug({ decoded }, '[AuthMiddleware] JWT decoded successfully.');
       req.user = await User.findById(decoded.userId).select('-password');
       if (!req.user) {
+        // logger.debug({ decoded }, '[AuthMiddleware] User not found for JWT.');
         return res.status(401).json({ message: 'User not found.' });
       }
       // if the service is provided we need to then attempt to find the users permissions for that service, i.e. 'admin'
@@ -45,28 +50,30 @@ export class AuthMiddleware {
       if (service) {
         const serviceName = Array.isArray(service) ? service[0] : service;
         const Model = ModelMap[serviceName as keyof typeof ModelMap] || {};
-        const profile = await Model.findOne({ $or: [{ user: req.user._id }, { userId: req.user._id }] });
+        const profile = await Model.findOne({
+          $or: [{ user: req.user._id }, { userId: req.user._id }, { 'linkedUsers.user': req.user._id }, { 'linkedUsers.userId': req.user._id }],
+        }); 
         if (!profile) {
+          // logger.debug({ service }, '[AuthMiddleware] No profile found for service.');
           return res.status(403).json({ message: `No profile found for service ${service}` });
         }
         req.user.permissions = profile.permissions || [];
         // push the users roles onto the permissions array for large role based access control
         req.user.roles = profile.roles || [];
         // push the roles onto the permissions array for large role based access control
-        req.user.permissions.push(...(req.user.roles || []));
+        req.user.permissions.push(...(req.user.roles || [])); 
       } else {
         req.user.permissions = req.user.permissions || [];
-      }
-
+      } 
       try {
         AuthActivityTracker.trackJwtActivity(req, token);
-      } catch (err) {
-        console.error('[AuthMiddleware] Activity tracking failed:', err);
+      } catch (err: any) {
+        // logger.error('[AuthMiddleware] Activity tracking failed:', err);
       }
 
       next();
-    } catch (err) {
-      // console.error(err);
+    } catch (err: any) {
+      // logger.error('[AuthMiddleware] JWT validation failed:', err);
       return res.status(401).json({ message: 'JWT validation failed. ' + err });
     }
   }

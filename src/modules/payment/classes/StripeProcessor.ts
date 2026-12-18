@@ -30,6 +30,11 @@ class StripeProcessing extends PaymentProcessor {
     return this.vaultTransaction({
       customer_vault_id: details.customer.id,
       amount: details.amount,
+      billing_account_id: details.billingAccountId,
+      revenue_category: details.revenueCategory,
+      description: details.description,
+      idempotency_key: details.idempotencyKey,
+      payment_method_id: details.paymentMethodId,
     });
   }
 
@@ -356,6 +361,10 @@ class StripeProcessing extends PaymentProcessor {
     initiated_by?: string;
     stored_credential_indicator?: string;
     payment_method_id?: string; // Optional specific payment method ID
+    billing_account_id?: string;
+    revenue_category?: string;
+    description?: string;
+    idempotency_key?: string;
   }) {
     try {
       console.info(`[StripeProcessor] Processing vault transaction for customer ${details.customer_vault_id} amount ${details.amount}`);
@@ -392,11 +401,14 @@ class StripeProcessing extends PaymentProcessor {
         payment_method: paymentMethodId,
         confirm: true,
         off_session: true, // Indicates this is for a recurring payment
+        description: details.description,
         metadata: {
           initiated_by: details.initiated_by || 'system',
           stored_credential_indicator: details.stored_credential_indicator || 'recurring',
+          billing_account_id: details.billing_account_id || '',
+          revenue_category: details.revenue_category || 'other',
         },
-      });
+      }, details.idempotency_key ? { idempotencyKey: details.idempotency_key } : undefined);
 
       console.info(`[StripeProcessor] Payment intent created: ${paymentIntent.id}`);
 
@@ -405,6 +417,7 @@ class StripeProcessing extends PaymentProcessor {
         message: 'Vault transaction processed successfully',
         transactionId: paymentIntent.id,
         status: paymentIntent.status,
+        outcome: paymentIntent.status === 'succeeded' ? 'succeeded' : 'unknown',
         data: paymentIntent,
       };
     } catch (error: any) {
@@ -413,6 +426,10 @@ class StripeProcessing extends PaymentProcessor {
         success: false,
         message: `Error processing vault transaction: ${error.message}`,
         errorCode: error.code,
+        declineCode: error.decline_code ?? error.raw?.decline_code,
+        transactionId: error.payment_intent?.id ?? error.raw?.payment_intent?.id,
+        outcome: error.type === 'StripeCardError' ? 'declined'
+          : ['StripeInvalidRequestError', 'StripeAuthenticationError', 'StripePermissionError', 'StripeRateLimitError'].includes(error.type) ? 'error' : 'unknown',
       };
     }
   }

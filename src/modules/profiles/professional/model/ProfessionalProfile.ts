@@ -3,8 +3,12 @@ import mongoose, { Document, Schema } from 'mongoose';
 export interface IProfessionalProfile extends Document {
   _id: mongoose.Types.ObjectId;
   user: mongoose.Types.ObjectId;
+  isActive: boolean;
   displayName?: string;
+  avatarUrl?: string;
   headline?: string;
+  email?: string;
+  contactNumber?: string;
   bio?: string;
   location?: {
     city?: string;
@@ -50,8 +54,12 @@ const SocialLinksSchema = new Schema(
 const ProfessionalProfileSchema = new Schema<IProfessionalProfile>(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
+    isActive: { type: Boolean, default: true },
     displayName: { type: String },
+    avatarUrl: { type: String },
     headline: { type: String },
+    email: { type: String },
+    contactNumber: { type: String },
     bio: { type: String },
     location: { type: LocationSchema },
     desiredRoles: { type: [String], default: [] },

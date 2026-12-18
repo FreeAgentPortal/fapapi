@@ -7,14 +7,19 @@ import { PaymentHandler } from './PaymentHandler';
 import { getPaymentSafeCountryCode } from '../utils/countryHelpers';
 import { validatePaymentFormData } from '../utils/paymentValidation';
 import PaymentProcessingHandler from './PaymentProcessing.handler';
+import SmartRetriesService from '../services/SmartRetriesService';
 import { eventBus } from '../../../lib/eventBus';
 import PlanSchema from '../../auth/model/PlanSchema';
 import { RoleRegistry } from '../../auth/utils/RoleRegistry';
+import logger from '../../../utils/logger';
 import {
   applyBillingPlanSnapshot,
   BillingPlanChangeType,
   BillingPlanSnapshot,
   buildBillingPlanSnapshot,
+  calculateInitialBillingDate,
+  calculateInitialSubscriptionChargeInCents,
+  calculateNextRenewalBillingDate,
   calculatePlanCycleAmount,
   ScheduledBillingPlanChange,
 } from '../utils/billingPlanUtils';
@@ -60,6 +65,19 @@ export class BillingHandler {
         throw new ErrorUtil('Could not find billing information', 404);
       }
 
+      if (billing.smartRetries) {
+        const selectedPlanId = this.resolveSelectedPlanId(req.body, billing.plan);
+        const changingCycle = billingCycle !== undefined && (billingCycle === 'yearly') !== Boolean(billing.isYearly);
+        if (selectedPlanId !== this.extractPlanId(billing.plan) || changingCycle) {
+          SmartRetriesService.assertPlanChangeAllowed(billing);
+        }
+        // The legacy vault endpoint also accepts card updates. Route unpaid accounts
+        // through the card-only path so it cannot advance dates or reactivate them.
+        const result = await this.createPaymentMethod(req);
+        return { planId: selectedPlanId, billingId: result.billingId, profileId: result.profileId };
+      }
+      SmartRetriesService.assertPlanChangeAllowed(billing);
+
       const processorResult = await new PaymentProcessorFactory().smartChooseProcessor();
       const processor = processorResult.processor;
       this.logUpdateVault(operationId, 'processor_selection', {
@@ -71,6 +89,7 @@ export class BillingHandler {
       if (!processor) {
         throw new ErrorUtil('No payment processor is configured', 500);
       }
+      const processorName = processor.getProcessorName();
 
       const selectedPlanId = this.resolveSelectedPlanId(req.body, billing.plan);
       this.logUpdateVault(operationId, 'plan_id_resolved', {
@@ -97,9 +116,20 @@ export class BillingHandler {
         isActive: plan.isActive,
       });
 
+      const previousPlanId = this.extractPlanId(billing.plan);
+      const roleMeta = RoleRegistry[billing.profileType];
+      if (!roleMeta?.subscriptionStart) {
+        throw new ErrorUtil(`Billing policy is not configured for ${billing.profileType} accounts`, 500);
+      }
+
+      const subscriptionStartPolicy = roleMeta.subscriptionStart;
       const billingIsYearly = billingCycle === 'yearly';
       const billingSnapshot = this.buildPlanSnapshot(plan, billing.profileType, billingIsYearly);
-      const isFree = plan?.price === (0 as any);
+      const isFree = Number(plan?.price ?? 0) <= 0;
+      const isInitialPlanActivation = !previousPlanId;
+      const isRetryableInitialCharge = ['pending', 'failed'].includes(billing.initialSubscriptionChargeStatus ?? '');
+      const shouldInitializeSubscription = isInitialPlanActivation || isRetryableInitialCharge;
+      const activationDate = new Date();
       this.logUpdateVault(operationId, 'plan_characteristics', {
         resolvedEntitlements: billingSnapshot.entitlements,
         isFree,
@@ -154,14 +184,13 @@ export class BillingHandler {
           billing.paymentProcessorData = {};
         }
 
-        const name = processor.getProcessorName();
-        billing.paymentProcessorData[name] = {
+        billing.paymentProcessorData[processorName] = {
           ...vaultResponse.data,
         };
         billing.markModified('paymentProcessorData');
 
         this.logUpdateVault(operationId, 'paid_plan_branch_complete', {
-          processorName: name,
+          processorName,
           billingAfterVault: this.summarizeBilling(billing),
         });
       } else {
@@ -189,19 +218,32 @@ export class BillingHandler {
 
       applyBillingPlanSnapshot(billing, billingSnapshot);
       billing.scheduledPlanChange = undefined;
+      billing.processor = processorName;
 
       if (isFree) {
         billing.nextBillingDate = undefined;
         billing.status = 'active';
         billing.needsUpdate = false;
+        if (isInitialPlanActivation) {
+          billing.initialSubscriptionChargeStatus = 'not_required';
+        }
         this.logUpdateVault(operationId, 'free_plan_billing_fields_applied', {
           billingAfterAssignment: this.summarizeBilling(billing),
         });
       } else {
-        if (!billing.needsUpdate) {
+        if (shouldInitializeSubscription) {
+          billing.nextBillingDate = calculateInitialBillingDate(subscriptionStartPolicy, billingIsYearly, activationDate);
+          if (isInitialPlanActivation) {
+            billing.initialSubscriptionChargeStatus = subscriptionStartPolicy.chargeTiming === 'immediate' ? 'pending' : 'deferred';
+          }
+        } else if (!billing.needsUpdate) {
           if (!billing.nextBillingDate || !moment(billing.nextBillingDate).isAfter(moment())) {
-            const nextMonth = moment().add(1, 'month').startOf('month');
-            billing.nextBillingDate = nextMonth.toDate();
+            billing.nextBillingDate = calculateNextRenewalBillingDate(
+              subscriptionStartPolicy,
+              billingIsYearly,
+              billing.nextBillingDate ?? activationDate,
+              activationDate
+            );
           }
         }
         billing.status = 'active';
@@ -210,34 +252,99 @@ export class BillingHandler {
         this.logUpdateVault(operationId, 'pre_intermediate_save', {
           billingBeforeSave: this.summarizeBilling(billing),
         });
-        await billing.save();
+        await SmartRetriesService.saveBillingChange(billing);
         this.logUpdateVault(operationId, 'post_intermediate_save', {
           billingAfterSave: this.summarizeBilling(billing),
         });
 
-        const roleMeta = RoleRegistry[req.user.profileRefs[0] ?? 'athlete'];
         this.logUpdateVault(operationId, 'setup_fee_check', {
           roleMeta,
           setupFeePaid: billing.setupFeePaid,
         });
 
         if (!billing.setupFeePaid && roleMeta.requiresSetupFee) {
-          console.log(`fell into here`);
-          const paymentResults = await PaymentProcessingHandler.processPaymentForProfile(billing._id as any, roleMeta.setupFeeAmount, false, 'Account setup fee');
+          if (!Number.isInteger(roleMeta.setupFeeAmountCents) || (roleMeta.setupFeeAmountCents as number) < 0) {
+            throw new ErrorUtil(`Setup fee is not configured correctly for ${billing.profileType} accounts`, 500);
+          }
+
+          logger.debug({ billingId: String(billing._id) }, '[BillingHandler] Processing initial setup fee');
+          const paymentResults = await PaymentProcessingHandler.processPaymentForProfile(
+            billing._id as any,
+            roleMeta.setupFeeAmountCents,
+            false,
+            'Account setup fee',
+            'setup_fee'
+          );
           this.logUpdateVault(operationId, 'setup_fee_result', paymentResults);
           if (paymentResults.success === false) {
-            console.info(`[BillingHandler] - Initial setup fee payment failed: ${paymentResults.message}`);
+            billing.setupFeePaid = false;
+            await SmartRetriesService.saveBillingChange(billing);
+            throw new ErrorUtil(`Initial setup fee payment failed: ${paymentResults.message}`, 400);
           }
           billing.setupFeePaid = true;
         }
+
+        const shouldChargeInitialSubscription =
+          subscriptionStartPolicy.chargeTiming === 'immediate' &&
+          ['pending', 'failed'].includes(billing.initialSubscriptionChargeStatus ?? '');
+
+        if (shouldChargeInitialSubscription) {
+          const chargeClaim = await BillingAccount.findOneAndUpdate(
+            {
+              _id: billing._id,
+              initialSubscriptionChargeStatus: { $in: ['pending', 'failed'] },
+            },
+            {
+              $set: { initialSubscriptionChargeStatus: 'processing' },
+            },
+            { new: true }
+          );
+
+          if (!chargeClaim) {
+            const latestBilling = await BillingAccount.findById(billing._id).select('initialSubscriptionChargeStatus');
+            if (latestBilling?.initialSubscriptionChargeStatus !== 'paid') {
+              throw new ErrorUtil('Initial subscription payment is already processing', 409);
+            }
+          } else {
+            const nextBillingDate = billing.nextBillingDate as Date;
+            const chargeAmountInCents = calculateInitialSubscriptionChargeInCents(
+              plan,
+              billingIsYearly,
+              subscriptionStartPolicy,
+              activationDate,
+              nextBillingDate
+            );
+            const paymentResults = await PaymentProcessingHandler.processInitialSubscriptionCharge(
+              billing._id.toString(),
+              chargeAmountInCents,
+              nextBillingDate,
+              `${billingIsYearly ? 'Annual' : 'Monthly'} subscription activation payment for ${plan.name}`
+            );
+
+            this.logUpdateVault(operationId, 'initial_subscription_result', paymentResults);
+
+            if (!paymentResults.success) {
+              billing.initialSubscriptionChargeStatus = 'failed';
+              billing.status = 'suspended';
+              billing.needsUpdate = true;
+              await SmartRetriesService.saveBillingChange(billing);
+              throw new ErrorUtil(`Initial subscription payment failed: ${paymentResults.message}`, 400);
+            }
+
+            billing.initialSubscriptionChargeStatus = 'paid';
+            billing.subscriptionStartedAt = activationDate;
+            billing.nextBillingDate = nextBillingDate;
+            billing.status = 'active';
+            billing.needsUpdate = false;
+          }
+        }
       }
 
-      billing.processor = processor.getProcessorName();
       this.logUpdateVault(operationId, 'pre_final_save', {
         processorName: billing.processor,
         billingBeforeFinalSave: this.summarizeBilling(billing),
       });
-      await billing.save();
+      await SmartRetriesService.saveBillingChange(billing);
       this.logUpdateVault(operationId, 'post_final_save', {
         billingAfterFinalSave: this.summarizeBilling(billing),
       });
@@ -297,6 +404,8 @@ export class BillingHandler {
       throw new ErrorUtil('Could not find billing information', 404);
     }
 
+    SmartRetriesService.assertPlanChangeAllowed(billing);
+
     if (!billing.vaulted || !this.hasUsableProcessorData(billing)) {
       throw new ErrorUtil('Billing account must complete payment setup before changing plans', 400);
     }
@@ -334,7 +443,7 @@ export class BillingHandler {
       };
 
       billing.scheduledPlanChange = scheduledPlanChange;
-      await billing.save();
+      await SmartRetriesService.saveBillingChange(billing);
 
       return {
         billingId: billing._id.toString(),
@@ -354,12 +463,12 @@ export class BillingHandler {
       chargedAmountCents = this.calculateProratedDifferenceInCents(currentAmount, targetAmount, nextBillingDate, billingIsYearly);
 
       if (chargedAmountCents > 0) {
-        const chargeResult = await PaymentProcessingHandler.processPlanChangeCharge(
+        const chargeResult = (await PaymentProcessingHandler.processPlanChangeCharge(
           billing._id.toString(),
           chargedAmountCents,
           targetPlan,
-          `Prorated upgrade charge for ${targetPlan.name}`
-        ) as any;
+          `Prorated subscription upgrade charge for ${targetPlan.name}`
+        )) as any;
 
         if (!chargeResult.success) {
           throw new ErrorUtil(`Upgrade charge failed: ${chargeResult.message}`, 400);
@@ -376,7 +485,7 @@ export class BillingHandler {
       billing.nextBillingDate = undefined;
     }
 
-    await billing.save();
+    await SmartRetriesService.saveBillingChange(billing);
 
     return {
       billingId: billing._id.toString(),
@@ -398,6 +507,8 @@ export class BillingHandler {
   }> {
     const { paymentFormValues, paymentMethod = 'creditcard', stripeToken } = req.body;
     const billing = await this.loadBillingForOwnerAction(req);
+    SmartRetriesService.assertCardChangeAllowed(billing);
+    const previousMethodId = billing.paymentProcessorData?.[billing.processor ?? '']?.paymentMethod?.id;
     const processor = await this.resolveBillingProcessor(billing);
 
     validatePaymentFormData(processor.getProcessorName(), stripeToken ? { stripeToken } : paymentFormValues, paymentMethod);
@@ -432,9 +543,9 @@ export class BillingHandler {
     };
     billing.markModified('paymentProcessorData');
     billing.vaulted = true;
-    billing.needsUpdate = false;
+    SmartRetriesService.cardUpdated(billing, previousMethodId);
 
-    await billing.save();
+    await SmartRetriesService.saveBillingChange(billing);
 
     return {
       billingId: billing._id.toString(),
@@ -452,6 +563,7 @@ export class BillingHandler {
     vaulted: boolean;
   }> {
     const billing = await this.loadBillingForOwnerAction(req);
+    SmartRetriesService.assertCardChangeAllowed(billing);
 
     if (!this.hasStoredPaymentMethod(billing)) {
       throw new ErrorUtil('No stored payment method found for this billing account', 404);
@@ -481,7 +593,7 @@ export class BillingHandler {
     billing.vaulted = false;
     billing.needsUpdate = this.requiresStoredPaymentMethod(billing);
 
-    await billing.save();
+    await SmartRetriesService.saveBillingChange(billing);
 
     return {
       billingId: billing._id.toString(),
@@ -497,7 +609,7 @@ export class BillingHandler {
     processor: string | null;
     vaulted: boolean;
     paymentMethod: Record<string, any> | null;
-    }> {
+  }> {
     const billing = await this.loadBillingForOwnerAction(req);
 
     if (!billing.processor || !billing.paymentProcessorData?.[billing.processor]?.customer?.id) {
@@ -520,7 +632,7 @@ export class BillingHandler {
     }
 
     return {
-      billingId: billing._id.toString(), 
+      billingId: billing._id.toString(),
       profileId: (billing.profileId as any)?._id?.toString?.() ?? billing.profileId.toString(),
       processor: billing.processor || null,
       vaulted: this.hasStoredPaymentMethod(billing),
@@ -529,7 +641,10 @@ export class BillingHandler {
   }
 
   private logUpdateVault(operationId: string, step: string, payload: any) {
-    console.log(`[BillingHandler.updateVault][${operationId}] ${step}`, payload);
+    // only if we're in a development or debug environment, otherwise we may not want to log sensitive billing info
+    if (process.env.NODE_ENV === 'development' || process.env.DEBUG_BILLING === 'true') {
+      logger.debug({ operationId, step, payload }, '[BillingHandler] updateVault');
+    }
   }
 
   private summarizeBilling(billing: any) {
@@ -550,6 +665,8 @@ export class BillingHandler {
       nextBillingDate: billing.nextBillingDate,
       isYearly: billing.isYearly,
       setupFeePaid: billing.setupFeePaid,
+      initialSubscriptionChargeStatus: billing.initialSubscriptionChargeStatus,
+      subscriptionStartedAt: billing.subscriptionStartedAt,
       entitlements: billing.entitlements,
       scheduledPlanChange: billing.scheduledPlanChange
         ? {
@@ -585,11 +702,7 @@ export class BillingHandler {
   }
 
   private resolveSelectedPlanId(body: any, currentPlan?: any): string {
-    const candidates = [
-      body?.planId,
-      body?.selectedPlanId,
-      ...(Array.isArray(body?.selectedPlans) ? body.selectedPlans : [body?.selectedPlans]),
-    ]
+    const candidates = [body?.planId, body?.selectedPlanId, ...(Array.isArray(body?.selectedPlans) ? body.selectedPlans : [body?.selectedPlans])]
       .map((candidate) => this.extractPlanId(candidate))
       .filter((candidate): candidate is string => Boolean(candidate));
 
@@ -600,7 +713,7 @@ export class BillingHandler {
     const uniqueCandidates = [...new Set(candidates)];
     const currentPlanId = this.extractPlanId(currentPlan);
     const nextPlanId = currentPlanId
-      ? [...uniqueCandidates].reverse().find((candidate) => candidate !== currentPlanId) ?? uniqueCandidates[uniqueCandidates.length - 1]
+      ? ([...uniqueCandidates].reverse().find((candidate) => candidate !== currentPlanId) ?? uniqueCandidates[uniqueCandidates.length - 1])
       : uniqueCandidates[uniqueCandidates.length - 1];
 
     if (!nextPlanId) {
@@ -767,13 +880,27 @@ export class BillingHandler {
       type: paymentMethod.type,
     };
   }
-
   private requireFutureNextBillingDate(billing: any, errorMessage: string): Date {
-    if (!billing.nextBillingDate || !moment(billing.nextBillingDate).isAfter(moment())) {
+    const nextBillingMoment = moment(billing.nextBillingDate);
+    if (nextBillingMoment.isValid() && nextBillingMoment.isAfter(moment())) {
+      return nextBillingMoment.toDate();
+    }
+
+    const rolePolicy = RoleRegistry[billing.profileType]?.subscriptionStart;
+    if (rolePolicy) {
+      const now = new Date();
+      const renewalBase = billing.nextBillingDate && nextBillingMoment.isValid() ? nextBillingMoment.toDate() : now;
+      billing.nextBillingDate = calculateNextRenewalBillingDate(rolePolicy, Boolean(billing.isYearly), renewalBase, now);
+      return billing.nextBillingDate;
+    }
+
+    const fallbackNextBillingDate = moment().add(1, 'month').startOf('month');
+    if (!fallbackNextBillingDate.isValid()) {
       throw new ErrorUtil(errorMessage, 400);
     }
 
-    return new Date(billing.nextBillingDate);
+    billing.nextBillingDate = fallbackNextBillingDate.toDate();
+    return billing.nextBillingDate;
   }
 
   private calculateProratedDifferenceInCents(currentAmount: number, targetAmount: number, nextBillingDate: Date, isYearly: boolean): number {
@@ -784,7 +911,9 @@ export class BillingHandler {
     const remainingRatio = Math.min(1, remainingCycleMs / totalCycleMs);
     const proratedDifference = Math.max(0, (targetAmount - currentAmount) * remainingRatio);
 
-    return Math.round(proratedDifference * 100);
+    const proratedAmountInCents = Math.round(proratedDifference * 100);
+    // Keep zero charges free while enforcing a $0.50 minimum for nonzero prorations.
+    return proratedAmountInCents > 0 && proratedAmountInCents < 50 ? 50 : proratedAmountInCents;
   }
 
   private validatePlanSelection(plan: any, profileType: string): void {
@@ -798,9 +927,16 @@ export class BillingHandler {
     }
   }
 
-  private resolveBillingEntitlements(plan: any, profileType: string): { agentSeats: number | null } {
+  private resolveBillingEntitlements(
+    plan: any,
+    profileType: string
+  ): { agentSeats: number | null; teamInterestsPerMonth: number } {
+    const configuredInterestLimit = plan?.entitlements?.teamInterestsPerMonth;
+    const teamInterestsPerMonth =
+      Number.isInteger(configuredInterestLimit) && configuredInterestLimit >= 0 ? configuredInterestLimit : 0;
+
     if (profileType !== 'agent') {
-      return { agentSeats: null };
+      return { agentSeats: null, teamInterestsPerMonth };
     }
 
     const agentSeats = plan?.entitlements?.agentSeats;
@@ -808,7 +944,7 @@ export class BillingHandler {
       throw new ErrorUtil('Selected agent plan is missing a valid seat entitlement', 400);
     }
 
-    return { agentSeats };
+    return { agentSeats, teamInterestsPerMonth };
   }
 
   /**
