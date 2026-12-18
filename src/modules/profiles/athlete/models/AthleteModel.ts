@@ -57,6 +57,7 @@ export interface IAthlete extends Document {
   testimony?: string;
   profileImageUrl?: string;
   isActive?: boolean; // Whether the athlete is currently active
+  isTestAccount?: boolean;
   highlightVideos?: string[]; // Max 5
   diamondRating?: number; // 1–5, assigned by scouts later
   createdAt: Date;
@@ -151,6 +152,7 @@ const AthleteSchema = new Schema<IAthlete>(
       },
     },
     isActive: { type: Boolean, default: true }, // Whether the athlete is currently active
+    isTestAccount: { type: Boolean, default: false },
     diamondRating: { type: Number, min: 1, max: 5 },
   },
   { timestamps: true }

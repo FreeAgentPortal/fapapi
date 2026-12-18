@@ -1,6 +1,7 @@
 import axios from 'axios';
 import dotenv from 'dotenv';
 import { AthleteModel } from '../modules/profiles/athlete/models/AthleteModel';
+import { getEspnLinks } from '../modules/profiles/athlete/utils/espnLinks';
 import mongoose from 'mongoose';
 
 dotenv.config();
@@ -53,13 +54,7 @@ const mapAthleteData = (data: any) => ({
   },
   experienceYears: data.experience?.years,
   profileImageUrl: data.headshot?.href,
-  links: data.links?.map((link: any) => ({
-    text: link.text,
-    shortText: link.shortText,
-    href: link.href,
-    rel: link.rel,
-    isExternal: link.isExternal,
-  })),
+  links: getEspnLinks(String(data.id), data.links ?? []),
 });
 
 const seedAthletes = async () => {
@@ -78,17 +73,19 @@ const seedAthletes = async () => {
 
     console.info(`Mapped ${athletes.length} athletes`);
 
-    // Upsert based on espnid, if espnid exists, update the document, otherwise insert a new one
-    await AthleteModel.bulkWrite(
+    // Keep existing profiles and their timestamps untouched on every seed run.
+    const now = new Date();
+    const result = await AthleteModel.bulkWrite(
       athletes.map((athlete) => ({
         updateOne: {
           filter: { espnid: athlete.espnid },
-          update: { $set: athlete },
-          upsert: true, // Insert if not exists
+          update: { $setOnInsert: { ...athlete, createdAt: now, updatedAt: now } },
+          timestamps: false,
+          upsert: true,
         },
       }))
     );
-    console.info(`✅ Successfully upserted athletes`);
+    console.info(`Inserted ${result.upsertedCount} athletes, skipped ${result.matchedCount} existing profiles`);
   } catch (error) {
     console.error('Error seeding athletes:', error);
   } finally {

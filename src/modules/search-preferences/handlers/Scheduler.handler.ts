@@ -157,6 +157,7 @@ export class SchedulerHandler {
     pipeline.push({
       $match: {
         isActive: true,
+        isTestAccount: { $ne: true },
         ...(matchConditions.length > 0 && { $and: matchConditions }),
       },
     });

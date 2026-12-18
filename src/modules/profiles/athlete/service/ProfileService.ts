@@ -1,5 +1,4 @@
 import { Response } from 'express';
-import { eventBus } from '../../../../lib/eventBus';
 import error from '../../../../middleware/error';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../../middleware/asyncHandler';
@@ -18,13 +17,20 @@ export default class ProfileService {
     }
   });
 
+  public setTestAccount = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
+    try {
+      const payload = await this.handler.setTestAccount(req.params.id, req.body?.isTestAccount);
+      return res.status(200).json({ success: true, payload });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
   public populateFromEspn = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
-      const results = await this.handler.populateFromEspn(req.params.playerid);
-      eventBus.publish('athlete.profilePopulated', { playerid: req.params.playerid, profileDetails: results });
-      return res.status(201).json({ success: true, payload: results });
+      const results = await this.handler.populateFromEspn(req.params.playerid, req.body?.espnId);
+      return res.status(200).json({ success: true, payload: results });
     } catch (err) {
-      console.error(err);
       return error(err, req, res);
     }
   });

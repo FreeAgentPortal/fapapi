@@ -1,5 +1,23 @@
 import { CRUDHandler, PaginationOptions } from '../../../utils/baseCRUD';
 import SearchReport, { ISearchReport } from '../models/SearchReport';
+import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
+
+// A profile can be marked after a report was generated. Filter both arrays
+// on read without altering historical scores or the order of matches.
+async function excludeTestAccounts(reports: Pick<ISearchReport, 'results' | 'scoredResults'>[]) {
+  const ids = reports.flatMap(report => [
+    ...(report.results ?? []),
+    ...(report.scoredResults ?? []).map(item => item.athlete),
+  ]);
+  if (!ids.length) return;
+  const hidden = await AthleteModel.distinct('_id', { _id: { $in: ids }, isTestAccount: true });
+  if (!hidden.length) return;
+  const excluded = new Set(hidden.map(String));
+  for (const report of reports) {
+    report.results = (report.results ?? []).filter(id => !excluded.has(String(id)));
+    report.scoredResults = (report.scoredResults ?? []).filter(item => !excluded.has(String(item.athlete)));
+  }
+}
 
 export class ReportHandler extends CRUDHandler<ISearchReport> {
   constructor() {
@@ -7,24 +25,25 @@ export class ReportHandler extends CRUDHandler<ISearchReport> {
   }
 
   async fetch(id: string): Promise<any | null> {
-    return await this.Schema.findById(id)
-      .populate({
+    const report = await this.Schema.findById(id).lean();
+    if (!report) return null;
+    await excludeTestAccounts([report]);
+    return this.Schema.populate(report, [
+      {
         path: 'searchPreference',
         select: '_id name description ageRange positions performanceMetrics',
-      })
-      // .populate({
-      //   path: 'results',
-      //   select: '_id fullName birthdate positions profileImageUrl diamondRating',
-      // })
-      .populate({
+        options: { lean: true },
+      },
+      {
         path: 'scoredResults.athlete',
         select: '_id fullName birthdate positions profileImageUrl diamondRating',
-      })
-      .lean();
+        options: { lean: true },
+      },
+    ]);
   }
 
   async fetchAll(options: PaginationOptions): Promise<{ entries: ISearchReport[]; metadata: any[] }[]> {
-    return await this.Schema.aggregate([
+    const pages = await this.Schema.aggregate<{ entries: ISearchReport[]; metadata: any[] }>([
       {
         $match: {
           $and: [...options.filters],
@@ -66,5 +85,7 @@ export class ReportHandler extends CRUDHandler<ISearchReport> {
         },
       },
     ]);
+    await excludeTestAccounts(pages.flatMap(page => page.entries));
+    return pages;
   }
 }

@@ -1,11 +1,20 @@
-import { Request } from 'express';
-import { IAthlete } from '../models/AthleteModel';
+import { isObjectIdOrHexString } from 'mongoose';
+import { eventBus } from '../../../../lib/eventBus';
+import { AthleteModel, IAthlete } from '../models/AthleteModel';
+import { getEspnLinks } from '../utils/espnLinks';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import BillingAccount from '../../../auth/model/BillingAccount';
 import { AthleteProfileHandler } from './AtheleteProfileHandler';
-import { CRUDHandler } from '../../../../utils/baseCRUD';
 import { BillingValidator } from '../../../../utils/billingValidation';
 import logger from '../../../../utils/logger';
+
+export interface EspnProfileImport {
+  profileId: IAthlete['_id'];
+  userId: IAthlete['userId'];
+  fields: Record<string, unknown>;
+  links: { text: string; href: string }[];
+  importedAt: Date;
+}
 
 /**
  * Handles creation, retrieval, and modification of athlete profiles.
@@ -52,137 +61,172 @@ export class ProfileActionsHandler {
     } as any as IAthlete;
   }
 
-  async populateFromEspn(playerid: string): Promise<IAthlete> {
-    logger.debug({ playerid }, 'populateFromEspn: initiated');
+  async setTestAccount(profileId: string | undefined, isTestAccount: unknown): Promise<IAthlete> {
+    if (!isObjectIdOrHexString(profileId)) throw new ErrorUtil('Invalid athlete profile ID', 400);
+    if (typeof isTestAccount !== 'boolean') throw new ErrorUtil('isTestAccount must be a boolean', 400);
+    const profile = await AthleteModel.findByIdAndUpdate(
+      profileId,
+      { $set: { isTestAccount } },
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!profile) throw new ErrorUtil('Athlete profile not found', 404);
+    return profile;
+  }
 
-    const crudHandler = new AthleteProfileHandler();
-    const profile = await crudHandler.fetch(playerid);
-    if (!profile) {
-      logger.debug({ playerid }, 'populateFromEspn: profile not found');
-      throw new ErrorUtil('Unable to fetch Profile', 400);
+  async populateFromEspn(profileId: string, input: unknown): Promise<IAthlete> {
+    const espnId = typeof input === 'string' ? input.trim() : input;
+    if (!isObjectIdOrHexString(profileId)) throw new ErrorUtil('Invalid athlete profile ID', 400);
+    if (typeof espnId !== 'string' || !/^\d+$/.test(espnId)) {
+      throw new ErrorUtil('ESPN ID must contain only numbers', 400);
     }
-    logger.debug({ profileId: profile._id, playerid }, 'populateFromEspn: profile fetched');
 
-    // 1. Query ESPN API for player data
+    // Read stored values without schema defaults or casts hiding legacy data.
+    const profile = await AthleteModel.findById(profileId).lean();
+    if (!profile) throw new ErrorUtil('Athlete profile not found', 404);
+    if (profile.espnid && profile.espnid !== espnId) {
+      throw new ErrorUtil('This athlete is already linked to another ESPN ID', 409);
+    }
+
+    const { data, league } = await fetchEspnAthlete(espnId);
+    const college = profile.college ? undefined : await resolveCollegeName(data.college);
+    const updates: Record<string, unknown> = getMissingFields(profile, data, league, college);
+    const links = getEspnLinks(espnId, data.links ?? [], profile.links ?? []);
+    const appendLinks = links.length > 0 && !!profile.links?.length;
+    if (links.length && !appendLinks) updates.links = links;
     try {
-      logger.debug({ playerid }, 'populateFromEspn: requesting ESPN API');
-      const espnResponse = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/athletes/${playerid}`);
-      if (!espnResponse.ok) {
-        logger.debug({ playerid, status: espnResponse.status }, 'populateFromEspn: ESPN API responded with error status');
-        throw new ErrorUtil('Failed to fetch data from ESPN', 400);
+      // Check the actual fields atomically, even for edits that bypass updatedAt.
+      const saved = await AthleteModel.findOneAndUpdate(
+        {
+          _id: profileId,
+          updatedAt: profile.updatedAt,
+          $expr: {
+            $and: [
+              { $in: [{ $ifNull: ['$espnid', null] }, [null, '', espnId]] },
+              // Compare the raw array so Mongoose cannot recast athlete-entered links.
+              ...(appendLinks ? [{ $eq: [{ $ifNull: ['$links', []] }, { $literal: profile.links }] }] : []),
+              ...Object.keys(updates).map((path) => ({
+                $in: [{ $ifNull: [`$${path}`, null] }, [null, '', []]],
+              })),
+            ],
+          },
+        },
+        {
+          $set: { espnid: espnId, ...updates },
+          ...(appendLinks && { $push: { links: { $each: links } } }),
+        },
+        { returnDocument: 'after', runValidators: true }
+      );
+      if (!saved) throw new ErrorUtil('Profile changed. Refresh the athlete and try again.', 409);
+      if (saved.userId && !saved.isTestAccount) {
+        // Only the fields written by this import belong in the notice. Read
+        // their final values after Mongoose casting, excluding the admin-supplied ID.
+        const paths = Object.keys(updates).filter(path => path !== 'links');
+        if (paths.length || links.length) {
+          const event: EspnProfileImport = {
+            profileId: saved._id,
+            userId: saved.userId,
+            fields: Object.fromEntries(paths.map(path => [path, saved.get(path)])),
+            links: links.map(({ text, href }) => ({ text, href })),
+            importedAt: saved.updatedAt,
+          };
+          void eventBus.publish('athlete.profilePopulated', event).catch(() => {
+            logger.error({ profileId: saved._id }, 'ESPN import notification failed');
+          });
+        }
       }
-      logger.debug({ playerid, status: espnResponse.status }, 'populateFromEspn: ESPN API response received');
-
-      const espnData = await espnResponse.json();
-      logger.debug({ playerid, espnId: espnData?.id }, 'populateFromEspn: ESPN data parsed');
-
-      // 2. Map ESPN data to profile fields
-      const mappedProfile = mapAthleteData(espnData);
-      logger.debug({ playerid }, 'populateFromEspn: ESPN data mapped to profile shape');
-
-      // 3. Only update fields that are not already set by the user
-      const updatedProfile = mergeWithExistingData(profile, mappedProfile);
-      logger.debug({ playerid }, 'populateFromEspn: merged ESPN data with existing profile');
-
-      // 4. Save profile with merged data
-      await crudHandler.update(profile._id, updatedProfile);
-      logger.debug({ profileId: profile._id, playerid }, 'populateFromEspn: profile updated in database');
-
-      // 5. Return updated profile
-      return updatedProfile;
-    } catch (err) {
-      logger.debug({ playerid, err }, 'populateFromEspn: error during ESPN population');
-      throw new ErrorUtil('Failed to populate profile from ESPN', 400);
+      return saved;
+    } catch (err: any) {
+      if (err.code === 11000) throw new ErrorUtil('This ESPN ID is already linked to another athlete', 409);
+      throw err;
     }
   }
 }
 
-/**
- * Merges ESPN data with existing profile data, preserving user-provided data
- * @param existingProfile - Current athlete profile from database
- * @param espnData - Mapped data from ESPN API
- * @returns Merged profile with preserved user data
- */
-const mergeWithExistingData = (existingProfile: any, espnData: any): any => {
-  const merged = { ...existingProfile };
-
-  // Helper function to check if a value is considered "empty" or not set by user
-  const isEmpty = (value: any): boolean => {
-    if (value === null || value === undefined || value === '') return true;
-    if (Array.isArray(value) && value.length === 0) return true;
-    if (typeof value === 'object' && Object.keys(value).length === 0) return true;
-    return false;
-  };
-
-  // Helper function to merge objects (for nested fields like measurements, birthPlace)
-  const mergeObject = (existing: any, incoming: any): any => {
-    if (isEmpty(existing)) return incoming;
-    if (isEmpty(incoming)) return existing;
-
-    const result = { ...existing };
-    Object.keys(incoming).forEach((key) => {
-      if (isEmpty(existing[key])) {
-        result[key] = incoming[key];
-      }
-    });
-    return result;
-  };
-
-  // Merge simple fields - only if existing field is empty
-  Object.keys(espnData).forEach((key) => {
-    if (key === 'measurements' || key === 'birthPlace' || key === 'draft' || key === 'positions') {
-      // Handle nested objects specially
-      merged[key] = mergeObject(existingProfile[key], espnData[key]);
-    } else if (key === 'links') {
-      // For arrays like links, only set if existing is empty
-      if (isEmpty(existingProfile[key])) {
-        merged[key] = espnData[key];
-      }
-    } else {
-      // For simple fields, only override if existing is empty
-      if (isEmpty(existingProfile[key])) {
-        merged[key] = espnData[key];
-      }
-    }
-  });
-
-  return merged;
+type EspnAthlete = {
+  id: string;
+  fullName?: string;
+  college?: { name?: string; $ref?: string };
+  dateOfBirth?: string;
+  height?: number;
+  weight?: number;
+  birthPlace?: IAthlete['birthPlace'];
+  draft?: { year?: number; round?: number; selection?: number };
+  position?: { name: string; abbreviation: string };
+  experience?: { years: number };
+  headshot?: { href: string };
+  links?: IAthlete['links'];
 };
 
-const mapAthleteData = (data: any) => ({
-  espnid: data.id,
-  fullName: data.fullName,
-  firstName: data.firstName,
-  lastName: data.lastName,
-  displayName: data.displayName,
-  age: data.age,
-  birthdate: data.dateOfBirth,
-  active: data.active,
-  measurements: {
-    height: data.height,
-    weight: data.weight,
-  },
-  metrics: {},
-  birthPlace: data.birthPlace,
-  draft: data.draft
-    ? {
-        year: data.draft.year,
-        round: data.draft.round,
-        selection: data.draft.selection,
-        displayText: data.draft.displayText,
-      }
-    : undefined,
-  positions: {
-    name: data.position?.name,
-    abbreviation: data.position?.abbreviation,
-  },
-  experienceYears: data.experience?.years,
-  profileImageUrl: data.headshot?.href,
-  links: data.links?.map((link: any) => ({
-    text: link.text,
-    shortText: link.shortText,
-    href: link.href,
-    rel: link.rel,
-    isExternal: link.isExternal,
-  })),
-});
+const espnApi = 'https://sports.core.api.espn.com/v2';
+const footballLeagues = ['nfl', 'college-football'] as const;
+type FootballLeague = (typeof footballLeagues)[number];
+
+async function fetchEspnAthlete(espnId: string) {
+  try {
+    for (const league of footballLeagues) {
+      const response = await fetch(`${espnApi}/sports/football/leagues/${league}/athletes/${espnId}`, {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.status === 404) continue;
+      if (!response.ok) throw new ErrorUtil('ESPN athlete lookup failed', 502);
+
+      const data: EspnAthlete = await response.json();
+      if (String(data?.id) !== espnId) throw new ErrorUtil('ESPN returned an unexpected athlete ID', 502);
+      return { data, league };
+    }
+    throw new ErrorUtil('No NFL or college football player found for that ESPN ID', 404);
+  } catch (err) {
+    if (err instanceof ErrorUtil) throw err;
+    logger.warn({ espnId, err }, 'ESPN athlete lookup failed');
+    throw new ErrorUtil('Unable to retrieve athlete data from ESPN', 502);
+  }
+}
+
+async function resolveCollegeName(college: EspnAthlete['college']): Promise<string | undefined> {
+  if (college?.name?.trim()) return college.name.trim();
+  // Use only the school ID from ESPN's reference and keep requests on the API host.
+  const id = college?.$ref?.match(/\/colleges\/(\d+)(?:\?|$)/)?.[1];
+  if (!id) return;
+  try {
+    const response = await fetch(`${espnApi}/colleges/${id}`, { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return;
+    const school = await response.json();
+    if (String(school?.id) === id && typeof school.name === 'string') return school.name.trim();
+  } catch (err) {
+    logger.warn({ id, err }, 'ESPN school lookup failed');
+  }
+}
+
+function getMissingFields(profile: Record<string, unknown>, data: EspnAthlete, league: FootballLeague, college?: string) {
+  const position = data.position;
+  const lineNames: Record<string, string> = { DL: 'Defensive Line', OL: 'Offensive Line' };
+  const candidates = {
+    fullName: data.fullName,
+    college,
+    birthdate: data.dateOfBirth,
+    'measurements.height': data.height,
+    'measurements.weight': data.weight,
+    'birthPlace.city': data.birthPlace?.city,
+    'birthPlace.state': data.birthPlace?.state,
+    'birthPlace.country': data.birthPlace?.country,
+    positions: position?.name ? [{ name: lineNames[position.abbreviation] ?? position.name, abbreviation: position.abbreviation }] : undefined,
+    // College experience is class standing (e.g. Senior), not years played.
+    ...(league === 'nfl' && {
+      'draft.year': data.draft?.year,
+      'draft.round': data.draft?.round,
+      'draft.pick': data.draft?.selection,
+      experienceYears: data.experience?.years,
+    }),
+    profileImageUrl: data.headshot?.href,
+  };
+
+  const isEmpty = (value: unknown) => value == null || value === '' || (Array.isArray(value) && !value.length);
+  const missing = Object.entries(candidates).filter(([path, value]) => {
+    const stored = path.split('.').reduce<unknown>(
+      (parent, key) => parent && typeof parent === 'object' ? Reflect.get(parent, key) : undefined,
+      profile
+    );
+    return isEmpty(stored) && !isEmpty(value);
+  });
+  return Object.fromEntries(missing);
+}

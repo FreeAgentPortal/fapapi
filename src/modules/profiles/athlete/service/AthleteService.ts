@@ -4,16 +4,16 @@ import error from '../../../../middleware/error';
 import { AdvFilters } from '../../../../utils/advFilter/AdvFilters';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../../middleware/asyncHandler';
-import { AthleteProfileHandler, AthleteProfileInput } from '../handlers/AtheleteProfileHandler';
+import { AthleteProfileHandler, AthleteProfileInput, PublicAthleteDirectoryHandler } from '../handlers/AtheleteProfileHandler';
 import { IAthlete } from '../models/AthleteModel';
 import { CRUDService } from '../../../../utils/baseCRUD';
 
 export default class AthleteService extends CRUDService {
-  constructor() {
-    super(AthleteProfileHandler);
-    this.queryKeys = ['fullName', 'college'];
+  constructor({ includeTestAccounts = false } = {}) {
+    super(includeTestAccounts ? AthleteProfileHandler : PublicAthleteDirectoryHandler);
+    this.queryKeys = ['fullName', 'college', 'email'];
   }
   async createProfile(userId: string, data: AthleteProfileInput): Promise<IAthlete> {
-    return await this.handler.create({ userId, ...data });
+    return await this.handler.create({ userId, ...data }); 
   }
 }
