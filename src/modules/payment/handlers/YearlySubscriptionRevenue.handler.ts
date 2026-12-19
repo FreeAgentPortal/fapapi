@@ -165,8 +165,8 @@ export class YearlySubscriptionRevenueHandler {
         breakdown: projection.breakdown,
         assumptions: [
           'No churn, new baseline subscribers, upgrades, downgrades, or future prorations',
-          'Pending cancellations, suspended accounts, and inactive accounts do not renew',
-          'At-risk subscriptions are included in contracted revenue and excluded from collectible revenue',
+          'Overdue, suspended, inactive and payment-blocked accounts are excluded from future projections',
+          'Pending cancellations count as at risk for the next renewal only. They are excluded from collectible revenue.',
         ],
       },
       projectedFullYear: {

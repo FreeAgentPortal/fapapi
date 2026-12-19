@@ -13,6 +13,8 @@ const schema = new mongoose.Schema<StoredMonthlyForecast>({
   collectible: { type: Number, required: true, min: 0 },
   atRisk: { type: Number, required: true, min: 0 },
   charges: { type: Number, required: true, min: 0 },
+  collectibleCharges: { type: Number, min: 0, validate: Number.isInteger },
+  atRiskCharges: { type: Number, min: 0, validate: Number.isInteger },
 }, { versionKey: false });
 
 // The deterministic _id provides uniqueness without a separate index migration.

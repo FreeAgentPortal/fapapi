@@ -1,5 +1,7 @@
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import AthleteService from '../service/AthleteService';
+import ProfileService from '../service/ProfileService';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
 import profileRoutes from './profileRoutes';
 import viewRoutes from './view';
@@ -7,6 +9,8 @@ import viewRoutes from './view';
 const router = express.Router();
 
 const service = new AthleteService();
+const adminDirectory = new AthleteService({ includeTestAccounts: true });
+const profileService = new ProfileService();
 
 router.use('/profile', profileRoutes);
 router.use('/views', viewRoutes);
@@ -19,6 +23,17 @@ router.route('/health').get((req, res) => {
 });
 
 router.route('/').get(service.getResources);
+router.get(
+  '/espn-preview/:espnId',
+  rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false }),
+  profileService.previewEspn
+);
+router.get(
+  '/manage',
+  AuthMiddleware.protect,
+  AuthMiddleware.authorizeRoles(['admin', 'developer', 'athletes.read', 'support', 'moderator', '*']) as any,
+  adminDirectory.getResources
+);
 router.route('/:id').get(service.getResource);
 
 router.use(AuthMiddleware.protect);
@@ -27,5 +42,7 @@ router.use(AuthMiddleware.protect);
 router.route('/').post(service.create);
 router.route('/:id').put(service.updateResource).delete(service.removeResource);
 
-// authenticated routes
+router.post('/:playerid/populate-espn', AuthMiddleware.authorizeRoles(['admin', 'developer']) as any, profileService.populateFromEspn);
+router.put('/:id/test-account', AuthMiddleware.authorizeRoles(['admin', 'developer']) as any, profileService.setTestAccount);
+
 export default router;

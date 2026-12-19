@@ -45,6 +45,8 @@ export type ProjectionMonth = {
   collectible: number;
   atRisk: number;
   charges: number;
+  collectibleCharges: number;
+  atRiskCharges: number;
 };
 
 type ScenarioMonth = {
@@ -72,6 +74,25 @@ type ProjectionBreakdownItem = {
   charges: number;
 };
 
+type ProjectionExclusion = 'suspended' | 'inactive' | 'missingPlan' | 'missingBillingDate'
+  | 'overdue' | 'needsUpdate' | 'missingPaymentMethod';
+
+export function classifyProjectionBilling(billing: ProjectionBillingAccount, now: Date):
+  | { excluded: ProjectionExclusion }
+  | { dueDate: Date; atRisk: boolean } {
+  if (billing.status === 'suspended') return { excluded: 'suspended' };
+  if (!['active', 'trialing'].includes(billing.status)) return { excluded: 'inactive' };
+  if (!billing.plan) return { excluded: 'missingPlan' };
+  const dueDate = parseDate(billing.nextBillingDate);
+  if (!dueDate) return { excluded: 'missingBillingDate' };
+  // Billing runs later in the day. Midnight renewals are still due on the capture date.
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  if (dueDate.getTime() < today) return { excluded: 'overdue' };
+  if (billing.needsUpdate) return { excluded: 'needsUpdate' };
+  if (!billing.vaulted) return { excluded: 'missingPaymentMethod' };
+  return { dueDate, atRisk: Boolean(billing.pendingCancellation) };
+}
+
 export function projectExistingSubscriptions(
   billingAccounts: ProjectionBillingAccount[],
   now: Date,
@@ -83,7 +104,9 @@ export function projectExistingSubscriptions(
   const excluded = {
     suspended: 0,
     inactive: 0,
-    pendingCancellation: 0,
+    overdue: 0,
+    needsUpdate: 0,
+    missingPaymentMethod: 0,
     missingPlan: 0,
     missingBillingDate: 0,
   };
@@ -97,26 +120,14 @@ export function projectExistingSubscriptions(
   let activeSubscriptions = 0;
 
   for (const billing of billingAccounts) {
-    if (billing.status === 'suspended') {
-      excluded.suspended += 1;
-      continue;
-    }
-    if (billing.status === 'inactive') {
-      excluded.inactive += 1;
-      continue;
-    }
-    if (!['active', 'trialing'].includes(billing.status)) continue;
-    if (billing.pendingCancellation) {
-      excluded.pendingCancellation += 1;
-      continue;
-    }
-    if (!billing.plan) {
-      excluded.missingPlan += 1;
+    const eligibility = classifyProjectionBilling(billing, now);
+    if ('excluded' in eligibility) {
+      excluded[eligibility.excluded] += 1;
       continue;
     }
 
     activeSubscriptions += 1;
-    const currentlyCollectible = Boolean(billing.vaulted) && !billing.needsUpdate;
+    const currentlyCollectible = !eligibility.atRisk;
     const currentPlanState = resolvePlanState(billing, now);
     const currentCycleAmount = calculatePlanCycleAmount(
       currentPlanState.plan,
@@ -129,14 +140,7 @@ export function projectExistingSubscriptions(
     if (currentlyCollectible) collectibleMrr += currentMrr;
     else atRiskMrr += currentMrr;
 
-    const parsedNextBillingDate = parseDate(billing.nextBillingDate);
-    if (!parsedNextBillingDate) {
-      excluded.missingBillingDate += 1;
-      continue;
-    }
-
-    let renewalAnchor = parsedNextBillingDate;
-    let dueDate = parsedNextBillingDate.getTime() <= now.getTime() ? new Date(now) : parsedNextBillingDate;
+    let dueDate = eligibility.dueDate;
     let remainingCreditCents = Math.max(0, Math.round(Number(billing.credits ?? 0) * 100));
     const renewalPolicy: SubscriptionStartPolicy = RoleRegistry[billing.profileType]?.subscriptionStart ?? {
       chargeTiming: 'deferred',
@@ -169,8 +173,13 @@ export function projectExistingSubscriptions(
         const month = timeline[dueDate.getUTCMonth()];
         month.contracted += amount;
         month.charges += 1;
-        if (currentlyCollectible) month.collectible += amount;
-        else month.atRisk += amount;
+        if (currentlyCollectible) {
+          month.collectible += amount;
+          month.collectibleCharges += 1;
+        } else {
+          month.atRisk += amount;
+          month.atRiskCharges += 1;
+        }
 
         const planId = getPlanId(planState.plan);
         const key = `${billing.profileType}:${planId}:${planState.billingCycle}`;
@@ -191,14 +200,15 @@ export function projectExistingSubscriptions(
         breakdown.set(key, item);
       }
 
+      // The scheduler finalizes pending cancellations at this renewal.
+      if (eligibility.atRisk) break;
       dueDate = calculateNextRenewalBillingDate(
         renewalPolicy,
         planState.billingCycle === 'yearly',
-        renewalAnchor,
+        dueDate,
         dueDate,
         true
       );
-      renewalAnchor = dueDate;
     }
   }
 
@@ -379,6 +389,8 @@ function buildProjectionTimeline(year: number): ProjectionMonth[] {
     collectible: 0,
     atRisk: 0,
     charges: 0,
+    collectibleCharges: 0,
+    atRiskCharges: 0,
   }));
 }
 

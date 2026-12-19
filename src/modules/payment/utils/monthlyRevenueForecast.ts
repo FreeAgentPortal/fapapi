@@ -1,11 +1,13 @@
 import type { ProjectionMonth } from './yearlyRevenueProjection';
 import { SUBSCRIPTION_REVENUE_CATEGORIES } from './subscriptionRevenue';
 
-export const FORECAST_CALCULATION_VERSION = 2;
+export const FORECAST_CALCULATION_VERSION = 3;
 export type SnapshotSource = 'month_boundary' | 'receipt_backfill' | 'mid_month_initialization';
 export type MonthlyForecastSource = SnapshotSource | 'live' | 'receipt_fallback' | 'current_month_fallback';
 
-export type ForecastAmounts = Pick<ProjectionMonth, 'contracted' | 'collectible' | 'atRisk' | 'charges'>;
+// Version 2 snapshots stored only a combined charge count.
+export type ForecastAmounts = Pick<ProjectionMonth, 'contracted' | 'collectible' | 'atRisk' | 'charges'>
+  & Partial<Pick<ProjectionMonth, 'collectibleCharges' | 'atRiskCharges'>>;
 export type MonthlyForecast = ForecastAmounts & {
   source: MonthlyForecastSource;
   capturedAt: string | null;
@@ -114,12 +116,16 @@ export function resolveMonthlyForecasts(
     }
     if (month.month > currentMonth) return { ...amounts(month), source: 'live', capturedAt: null };
     const actual = collected.get(month.month) ?? emptyForecastAmounts();
-    if (month.month < currentMonth) return { ...actual, source: 'receipt_fallback', capturedAt: null };
+    if (month.month < currentMonth) {
+      return { ...actual, collectibleCharges: actual.charges, atRiskCharges: 0, source: 'receipt_fallback', capturedAt: null };
+    }
     return {
       contracted: addMoney(actual.contracted, month.contracted),
       collectible: addMoney(actual.collectible, month.collectible),
       atRisk: month.atRisk,
       charges: actual.charges + month.charges,
+      collectibleCharges: actual.charges + month.collectibleCharges,
+      atRiskCharges: month.atRiskCharges,
       source: 'current_month_fallback', capturedAt: null,
     };
   });
@@ -148,7 +154,8 @@ export function buildMissingForecastSnapshots(
 }
 
 function amounts(value: ForecastAmounts): ForecastAmounts {
-  return { contracted: value.contracted, collectible: value.collectible, atRisk: value.atRisk, charges: value.charges };
+  const { contracted, collectible, atRisk, charges, collectibleCharges, atRiskCharges } = value;
+  return { contracted, collectible, atRisk, charges, collectibleCharges, atRiskCharges };
 }
 
 function addMoney(left: number, right: number): number {

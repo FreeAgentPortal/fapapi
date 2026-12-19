@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import BillingAccount, { BillingAccountType, SmartRetriesState } from '../../auth/model/BillingAccount';
+import { BillingCreditLedger } from '../../auth/service/BillingCreditLedger';
 import { RoleRegistry } from '../../auth/utils/RoleRegistry';
 import PaymentProcessor, { PaymentChargeResult, ScheduledChargeDetails } from '../classes/PaymentProcess';
 import { calculateNextRenewalBillingDate, calculatePlanCycleAmount } from '../utils/billingPlanUtils';
@@ -7,7 +8,7 @@ import { nextDailyBillingRun, nextRetry, retryDate, retryDeadline } from '../uti
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import logger from '../../../utils/logger';
 
-type WriteReceipt = (billing: BillingAccountType, result: PaymentChargeResult, amount: number, plan: any) => Promise<unknown>;
+type WriteReceipt = (billing: BillingAccountType, result: PaymentChargeResult, amount: number, plan: any) => Promise<{ _id: unknown }>;
 
 export default class SmartRetriesService {
   static dueFilter(now: Date): Record<string, any> {
@@ -164,7 +165,9 @@ export default class SmartRetriesService {
         paymentMethodId: state.paymentMethodId,
       };
       const result: PaymentChargeResult = amountCents === 0
-        ? { success: true, status: 'succeeded', outcome: 'succeeded', transactionId: `CREDIT_${state.attemptId}`, data: { covered_by_credits: true } }
+        ? { success: true, status: 'succeeded', outcome: 'succeeded',
+            transactionId: `${creditsCents > 0 ? 'CREDIT' : 'FREE'}_${state.attemptId}`,
+            data: { covered_by_credits: creditsCents > 0, credits_applied_cents: creditsCents } }
         : await processor.processPayment(details);
       // Persist the processor result before receipt creation or settlement. Never release
       // an interrupted/ambiguous attempt to the scheduler, even after idempotency expiry.
@@ -173,7 +176,7 @@ export default class SmartRetriesService {
       if (!result || result.outcome === 'unknown' || (result.success && !succeeded)) {
         throw new Error('Processor outcome requires reconciliation');
       }
-      await writeReceipt(billing, result, amountCents / 100, state.planSnapshot);
+      const receipt = await writeReceipt(billing, result, amountCents / 100, state.planSnapshot);
 
       if (succeeded) {
         const policy = RoleRegistry[billing.profileType]?.subscriptionStart ?? {
@@ -181,13 +184,17 @@ export default class SmartRetriesService {
           renewalAnchor: { monthly: { type: 'calendar-month' as const, day: 1 }, yearly: { type: 'rolling-years' as const, years: 1 } },
         };
         const nextBillingDate = calculateNextRenewalBillingDate(policy, state.isYearly, state.dueDate, now);
-        // $inc preserves independently added credits; the claim prevents settling twice.
-        const settled = await BillingAccount.updateOne({ ...attemptFilter, ...(creditsCents > 0 ? { credits: { $gte: creditsCents / 100 } } : {}) }, {
-          $set: { nextBillingDate, status: 'active', needsUpdate: false },
-          $inc: { credits: -creditsCents / 100 },
-          $unset: { smartRetries: 1 },
-        });
-        if (!settled.matchedCount) throw new Error('Subscription settlement requires reconciliation');
+        if (creditsCents > 0) {
+          await BillingCreditLedger.settleRenewal(billingId, {
+            creditsCents, nextBillingDate, attemptId: state.attemptId, receiptId: String(receipt._id ?? ''),
+          });
+        } else {
+          const settled = await BillingAccount.updateOne(attemptFilter, {
+            $set: { nextBillingDate, status: 'active', needsUpdate: false },
+            $unset: { smartRetries: 1 },
+          });
+          if (!settled.matchedCount) throw new Error('Subscription settlement requires reconciliation');
+        }
         return { success: true, message: 'Subscription collected successfully' };
       }
 

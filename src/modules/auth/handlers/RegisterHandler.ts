@@ -52,7 +52,7 @@ export class RegisterHandler {
     try {
       this.data = data;
       await this.createUser();
-      await this.createProfiles();
+      const afterRegistration = await this.createProfiles();
 
       const token = jwt.sign(
         {
@@ -91,6 +91,16 @@ export class RegisterHandler {
       // Reset state after successful execution
       this.resetState();
 
+      // Run optional imports only once all profiles, billing and the user are saved.
+      for (const task of afterRegistration) {
+        setImmediate(async () => {
+          try {
+            await task();
+          } catch (err) {
+            logger.error({ err }, '[RegistrationHandler] Post-registration task failed.');
+          }
+        });
+      }
       return result;
     } catch (error: any) {
       logger.error({ err: error }, '[RegistrationHandler] Registration failed.');
@@ -138,6 +148,7 @@ export class RegisterHandler {
    * @throws {Error} If any profile creation fails, it will clean up the user and any created profiles.
    */
   private async createProfiles() {
+    const afterRegistration: Array<() => Promise<void>> = [];
     for (const role of this.data.roles) {
       const creator = ProfileCreationFactory.getProfileCreator(role);
       if (!creator) continue;
@@ -146,6 +157,7 @@ export class RegisterHandler {
       try {
         const profile = await creator.createProfile(this.user._id, profileData);
         this.profileRefs[role] = profile.profileId;
+        if (profile.afterRegistration) afterRegistration.push(profile.afterRegistration); 
 
         const roleMeta = RoleRegistry[role];
         if (roleMeta?.isBillable && !this.customerCreated) {
@@ -162,6 +174,7 @@ export class RegisterHandler {
     // Set both profileRefs and accessKey, then save only once
     this.user.profileRefs = this.profileRefs;
     await this.user.save();
+    return afterRegistration;
   }
 
   /**

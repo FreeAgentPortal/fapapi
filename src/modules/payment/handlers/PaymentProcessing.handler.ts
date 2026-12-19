@@ -83,11 +83,7 @@ export default class PaymentProcessingHandler {
       // Process each profile
       for (const profile of profilesDue) {
         try {
-          const result = await SmartRetriesService.collect(String(profile._id), this.processor, async (billing, paymentResult, amount, plan) => {
-            return paymentResult.success
-              ? this.createSuccessReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription')
-              : this.createFailureReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription');
-          });
+          const result = await this.collectRenewal(String(profile._id), this.processor);
           if (result.skipped) {
             results.skipped++;
           } else if (result.success) {
@@ -259,6 +255,14 @@ export default class PaymentProcessingHandler {
     });
   }
 
+  private static collectRenewal(billingId: string, processor: PaymentProcessor) {
+    return SmartRetriesService.collect(billingId, processor, async (billing, paymentResult, amount, plan) => {
+      return paymentResult.success
+        ? this.createSuccessReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription')
+        : this.createFailureReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription');
+    });
+  }
+
   public static async processPaymentForProfile(
     profileId: string,
     amount?: number,
@@ -327,6 +331,11 @@ export default class PaymentProcessingHandler {
         this.processor = result.processor as PaymentProcessor;
       }
 
+      // Implicit plan charges must use the same claim and credit settlement as scheduled renewals.
+      if (amount === undefined) {
+        if (!updateBillingDate) throw new Error('One-time payments require an explicit amount');
+        return this.collectRenewal(billingAccountId, this.processor);
+      }
       const processorName = await this.processor.getProcessorName();
       if (!processorName) {
         throw new Error('Failed to get processor name');
@@ -373,44 +382,23 @@ export default class PaymentProcessingHandler {
 
       // Get plan data for receipt creation
       const plan = options.planOverride ?? (billingAccount.plan as any);
-      let calculatedAmount: number;
-
-      // if amount is not provided, calculate based on plan and billing cycle
-      if (amount === undefined) {
-        if (!billingAccount.plan) {
-          throw new Error(`No plan associated with billing account for profile ${billingAccountId}`);
-        }
-        calculatedAmount = calculatePlanCycleAmount(plan, Boolean(billingAccount.isYearly));
-        // finally, subtract any credits
-        if (billingAccount.credits && billingAccount.credits > 0) {
-          const originalAmount = calculatedAmount;
-          calculatedAmount = Math.max(0, calculatedAmount - billingAccount.credits);
-          // Deduct used credits from account
-          const creditsUsed = originalAmount - calculatedAmount;
-          billingAccount.credits = Math.max(0, billingAccount.credits - creditsUsed);
-          await billingAccount.save();
-        }
-      } else {
-        // amount is passed in, use it directly
-        // amount passed in should be in cents, i.e. 5000 for $50, we need to convert it to dollars for processing and receipts
-        calculatedAmount = amount / 100;
-      }
+      const calculatedAmount = amount / 100;
 
       // Check if amount is 0 - skip payment processing and create success receipt
       if (calculatedAmount === 0) {
         console.info(`[PaymentProcessingHandler] Amount is $0 for billing account ${billingAccountId} - skipping payment processing and creating success receipt`);
 
-        // Create a mock successful payment result for receipt creation
+        // Explicit zero-price charges consume no credit. Renewals settle separately.
         const mockPaymentResult = {
           success: true,
           status: 'succeeded',
-          transactionId: `CREDIT_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-          message: 'Payment covered by account credits',
-          data: { covered_by_credits: true },
+          transactionId: `FREE_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+          message: 'No payment due',
+          data: { covered_by_credits: false },
         };
 
         // Create success receipt for zero-amount payment
-        const receiptDescription = description || (amount !== undefined && !updateBillingDate ? 'One-time payment covered by credits' : undefined);
+        const receiptDescription = description || (!updateBillingDate ? 'No payment due' : undefined);
         const receipt = await this.createSuccessReceipt(
           billingAccount,
           mockPaymentResult,
@@ -431,10 +419,10 @@ export default class PaymentProcessingHandler {
           });
         }
 
-        console.info(`[PaymentProcessingHandler] Zero-amount payment processed successfully for billing account ${billingAccountId} using account credits`);
+        console.info(`[PaymentProcessingHandler] Zero-amount payment processed successfully for billing account ${billingAccountId}`);
         return {
           success: true,
-          message: `Payment of $${calculatedAmount.toFixed(2)} covered by account credits`,
+          message: 'No payment due',
           receipt,
         };
       }

@@ -20,7 +20,7 @@ interface NotificationAttributes extends NotificationType {
 interface NotificationModel extends Model<NotificationAttributes> {
   insertNotification: (
     userTo: mongoose.Types.ObjectId,
-    userFrom: mongoose.Types.ObjectId,
+    userFrom: mongoose.Types.ObjectId | null,
     description: string,
     message: string,
     notificationType: string,

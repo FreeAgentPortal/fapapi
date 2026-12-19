@@ -2,7 +2,7 @@ import { IAthlete, AthleteModel } from '../models/AthleteModel';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import BillingAccount from '../../../auth/model/BillingAccount';
 import mongoose from 'mongoose';
-import { CRUDHandler } from '../../../../utils/baseCRUD';
+import { CRUDHandler, PaginationOptions } from '../../../../utils/baseCRUD';
 
 export interface AthleteProfileInput {
   fullName: string;
@@ -38,10 +38,16 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
    * @returns The created athlete document
    */
   async beforeCreate(data: IAthlete): Promise<void> {
+    delete data.isTestAccount;
     const existing = await this.Schema.findOne({ userId: data.userId });
     if (existing) {
       throw new ErrorUtil('Athlete profile already exists for this user.', 400);
     }
+  }
+
+  async beforeUpdate(_id: string, data: Partial<IAthlete>): Promise<void> {
+    // Only the dedicated admin action can change search visibility.
+    delete data.isTestAccount;
   }
 
   async getProfile(data: any): Promise<IAthlete> {
@@ -93,5 +99,14 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
       },
     ]);
     return result;
+  }
+}
+
+export class PublicAthleteDirectoryHandler extends AthleteProfileHandler {
+  async fetchAll(options: PaginationOptions) {
+    return super.fetchAll({
+      ...options,
+      filters: [...options.filters, { isTestAccount: { $ne: true } }],
+    });
   }
 }

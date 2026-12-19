@@ -3,9 +3,12 @@ import sgMail from '@sendgrid/mail';
 import { EmailPayload, EmailProvider } from './EmailProvider';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 
-sgMail.setApiKey(process.env.SEND_GRID_API_KEY || '');
-
 export class SendGridProvider implements EmailProvider {
+  constructor() {
+    // NotificationService initializes providers after the server loads its environment.
+    sgMail.setApiKey(process.env.SEND_GRID_API_KEY || '');
+  }
+
   async sendEmail({ to, subject, html, text, from, data, templateId }: EmailPayload): Promise<void> {
     if (templateId) {
       await sgMail.send({
