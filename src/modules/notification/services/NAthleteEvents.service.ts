@@ -13,6 +13,7 @@ export default class NAthleteEvents {
   ) {}
   public init() {
     eventBus.subscribe('athlete.profilePopulated', this.profileHandler.profilePopulated);
+    eventBus.subscribe('athlete.espnImportFailed', this.profileHandler.espnImportFailed);
     eventBus.subscribe('athlete.profile.completion.alert', this.handler.profileIncomplete);
     eventBus.subscribe('athlete.representation.invited', this.handler.representationInvitationReceived);
     eventBus.subscribe(

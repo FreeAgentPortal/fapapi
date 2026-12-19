@@ -58,7 +58,8 @@ describe('monthly forecast history', () => {
     expect(snapshots).toHaveLength(10);
     expect(snapshots[0]).toMatchObject({ month: '2026-01', contracted: 0, source: 'receipt_backfill' });
     expect(snapshots[9]).toMatchObject({
-      _id: 'USD:2026-10', contracted: 300, collectible: 300, charges: 2, source: 'mid_month_initialization',
+      _id: 'USD:2026-10', contracted: 300, collectible: 300, charges: 2, collectibleCharges: 2, atRiskCharges: 0,
+      calculationVersion: 3, source: 'mid_month_initialization',
     });
     const resolved = resolveMonthlyForecasts(timeline(), [receipt()], snapshots, now);
     expect(resolved[9]).toMatchObject({ contracted: 300, capturedAt: now.toISOString() });
@@ -66,9 +67,10 @@ describe('monthly forecast history', () => {
   });
 
   it('does not classify already collected amounts as at risk', () => {
-    const atRisk = projectExistingSubscriptions([{ ...billing, vaulted: false }], now, end).timeline;
+    const atRisk = projectExistingSubscriptions([{ ...billing, pendingCancellation: true }], now, end).timeline;
     expect(resolveMonthlyForecasts(atRisk, [receipt()], [], now)[9]).toMatchObject({
       contracted: 300, collectible: 200, atRisk: 100, source: 'current_month_fallback', capturedAt: null,
+      charges: 2, collectibleCharges: 1, atRiskCharges: 1,
     });
   });
 
@@ -83,11 +85,22 @@ describe('monthly forecast history', () => {
   });
 
   it('captures the new month at the UTC boundary and uses backfill for a completely missed month', () => {
-    const november = new Date('2026-11-01T00:00:00Z');
-    const nextTimeline = projectExistingSubscriptions([billing], november, end).timeline;
+    const november = new Date('2026-11-01T00:00:00.045Z');
+    const due = { ...billing, nextBillingDate: '2026-11-01T00:00:00Z' };
+    const nextTimeline = projectExistingSubscriptions([
+      due, { ...due, pendingCancellation: true }, { ...due, credits: 100 }, billing,
+    ], november, end).timeline;
     const saved = buildMissingForecastSnapshots(nextTimeline, [receipt()], [], november);
-    expect(saved[9]).toMatchObject({ month: '2026-10', contracted: 200, source: 'receipt_backfill' });
-    expect(saved[10]).toMatchObject({ month: '2026-11', contracted: 100, source: 'month_boundary' });
+    expect(saved[9]).toMatchObject({
+      month: '2026-10', contracted: 200, source: 'receipt_backfill', collectibleCharges: 1, atRiskCharges: 0,
+    });
+    expect(saved[10]).toMatchObject({
+      month: '2026-11', contracted: 200, collectible: 100, source: 'month_boundary',
+      charges: 2, collectibleCharges: 1, atRiskCharges: 1,
+    });
+    expect(resolveMonthlyForecasts(nextTimeline, [], saved, november)[10]).toMatchObject({
+      charges: 2, collectibleCharges: 1, atRiskCharges: 1,
+    });
   });
 
   it('starts January without copying the previous year or overwriting its snapshots', () => {

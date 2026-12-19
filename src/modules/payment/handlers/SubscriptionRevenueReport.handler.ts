@@ -1,7 +1,9 @@
 import Stripe from 'stripe';
 import BillingAccount from '../../auth/model/BillingAccount';
 import Receipt from '../models/Receipt';
+import { MonthlyRevenueForecastService } from '../services/MonthlyRevenueForecastService';
 import { calculatePlanCycleAmount } from '../utils/billingPlanUtils';
+import { classifyProjectionBilling, type ProjectionBillingAccount } from '../utils/yearlyRevenueProjection';
 import { buildSubscriptionReceiptQuery, isSubscriptionProration } from '../utils/subscriptionRevenue';
 import { StripeSubscriptionReconciliation } from '../classes/StripeSubscriptionReconciliation';
 
@@ -28,23 +30,24 @@ export class SubscriptionRevenueReportHandler {
     const nextMonthStart = this.addUtcMonths(currentMonthStart, 1);
     const followingMonthStart = this.addUtcMonths(currentMonthStart, 2);
 
-    const [subscriptionReceipts, currentDueBillings, projectedBillings, activeBillings] = await Promise.all([
+    const [snapshot, subscriptionReceipts, activeBillings] = await Promise.all([
+      MonthlyRevenueForecastService.getSnapshot(now),
       Receipt.find(buildSubscriptionReceiptQuery(currentMonthStart, nextMonthStart))
         .select('billingAccountId amount currency status planInfo processor transactionDate description revenueCategory')
         .sort({ transactionDate: 1 })
         .lean(),
-      this.findScheduledBillings(currentMonthStart, nextMonthStart),
-      this.findScheduledBillings(nextMonthStart, followingMonthStart),
       BillingAccount.find({
         status: { $in: ['active', 'trialing'] },
-        pendingCancellation: { $ne: true },
         plan: { $exists: true, $ne: null },
       })
+        .select('_id profileType status plan isYearly nextBillingDate credits vaulted needsUpdate pendingCancellation scheduledPlanChange')
         .populate('plan')
+        .populate('scheduledPlanChange.plan')
         .lean(),
     ]);
 
-    const expectedByBillingAccount = new Map<string, { amount: number; cycle: BillingCycle }>();
+    // The live billing mix includes new signups and prorations. Keep it separate from the saved forecast.
+    const activityByBillingAccount = new Map<string, { amount: number; cycle: BillingCycle }>();
     const proratedObligations = new Map<string, { amount: number; cycle: BillingCycle }>();
     for (const receipt of subscriptionReceipts as any[]) {
       if (isSubscriptionProration(receipt)) {
@@ -55,30 +58,59 @@ export class SubscriptionRevenueReportHandler {
         });
         continue;
       }
-      expectedByBillingAccount.set(String(receipt.billingAccountId), {
+      activityByBillingAccount.set(String(receipt.billingAccountId), {
         amount: this.asMoney(receipt.amount),
         cycle: this.toBillingCycle(receipt.planInfo?.billingCycle),
       });
     }
 
-    for (const billing of currentDueBillings as any[]) {
+    const billingAccountIds = new Set(subscriptionReceipts.map(receipt => String(receipt.billingAccountId)));
+    const projectionBreakdown = this.emptyBreakdown();
+    let atRiskAmount = 0;
+    let atRiskSubscriptions = 0;
+    let normalizedMrr = 0;
+    let activeMonthlySubscriptions = 0;
+    let activeYearlySubscriptions = 0;
+
+    for (const billing of activeBillings as unknown as ProjectionBillingAccount[]) {
+      const eligibility = classifyProjectionBilling(billing, now);
+      if ('excluded' in eligibility) continue;
+      const { dueDate, atRisk } = eligibility;
+      if (dueDate >= nextMonthStart && dueDate < followingMonthStart) {
+        const projected = this.getScheduledBillingAmount(billing, dueDate);
+        if (projected.amount > 0) {
+          if (atRisk) {
+            atRiskAmount += projected.amount;
+            atRiskSubscriptions += 1;
+          } else {
+            this.addToBreakdown(projectionBreakdown, projected.cycle, projected.amount);
+          }
+        }
+      }
+      if (atRisk) continue;
       const billingId = String(billing._id);
-      if (!expectedByBillingAccount.has(billingId)) {
-        expectedByBillingAccount.set(billingId, this.getScheduledBillingAmount(billing, billing.nextBillingDate));
+      if (dueDate < nextMonthStart && !activityByBillingAccount.has(billingId)) {
+        billingAccountIds.add(billingId);
+        activityByBillingAccount.set(billingId, this.getScheduledBillingAmount(billing, dueDate));
+      }
+      const cycleAmount = calculatePlanCycleAmount(billing.plan, Boolean(billing.isYearly));
+      if (cycleAmount <= 0) continue;
+      if (billing.isYearly) {
+        normalizedMrr += cycleAmount / 12;
+        activeYearlySubscriptions += 1;
+      } else {
+        normalizedMrr += cycleAmount;
+        activeMonthlySubscriptions += 1;
       }
     }
-    const expectedSubscriptionIds = new Set([
-      ...(subscriptionReceipts as any[]).map((receipt) => String(receipt.billingAccountId)),
-      ...(currentDueBillings as any[]).map((billing) => String(billing._id)),
-    ]);
 
-    const expectedBreakdown = this.emptyBreakdown();
-    for (const expected of expectedByBillingAccount.values()) {
-      this.addToBreakdown(expectedBreakdown, expected.cycle, expected.amount);
+    const activityBreakdown = this.emptyBreakdown();
+    for (const activity of activityByBillingAccount.values()) {
+      this.addToBreakdown(activityBreakdown, activity.cycle, activity.amount);
     }
     const prorationBreakdown = this.emptyBreakdown();
     for (const proration of proratedObligations.values()) {
-      this.addToBreakdown(expectedBreakdown, proration.cycle, proration.amount);
+      this.addToBreakdown(activityBreakdown, proration.cycle, proration.amount);
       this.addToBreakdown(prorationBreakdown, proration.cycle, proration.amount);
     }
 
@@ -111,39 +143,8 @@ export class SubscriptionRevenueReportHandler {
     const failedReceipts = (subscriptionReceipts as any[]).filter((receipt) => receipt.status === 'failed');
     const failedAmount = failedReceipts.reduce((sum, receipt) => sum + this.asMoney(receipt.amount), 0);
 
-    const projectionBreakdown = this.emptyBreakdown();
-    let atRiskAmount = 0;
-    let atRiskSubscriptions = 0;
-
-    for (const billing of projectedBillings as any[]) {
-      const projected = this.getScheduledBillingAmount(billing, billing.nextBillingDate);
-      this.addToBreakdown(projectionBreakdown, projected.cycle, projected.amount);
-
-      if (!billing.vaulted || billing.needsUpdate) {
-        atRiskAmount += projected.amount;
-        atRiskSubscriptions += 1;
-      }
-    }
-
-    let normalizedMrr = 0;
-    let activeMonthlySubscriptions = 0;
-    let activeYearlySubscriptions = 0;
-
-    for (const billing of activeBillings as any[]) {
-      const cycle = this.toBillingCycle(billing.isYearly ? 'yearly' : 'monthly');
-      const cycleAmount = calculatePlanCycleAmount(billing.plan, cycle === 'yearly');
-      if (cycleAmount <= 0) continue;
-
-      if (cycle === 'yearly') {
-        normalizedMrr += cycleAmount / 12;
-        activeYearlySubscriptions += 1;
-      } else {
-        normalizedMrr += cycleAmount;
-        activeMonthlySubscriptions += 1;
-      }
-    }
-
-    const expectedAmount = this.breakdownTotal(expectedBreakdown);
+    // A saved zero is a valid baseline. Never replace a missing snapshot with live receipts.
+    const expectedAmount = snapshot?.collectible ?? null;
     const projectedAmount = this.breakdownTotal(projectionBreakdown);
 
     return {
@@ -153,9 +154,15 @@ export class SubscriptionRevenueReportHandler {
       currentMonth: {
         period: this.period(currentMonthStart, nextMonthStart),
         expected: {
-          amount: this.asMoney(expectedAmount),
-          subscriptions: expectedSubscriptionIds.size,
-          breakdown: expectedBreakdown,
+          amount: expectedAmount,
+          charges: snapshot?.collectibleCharges ?? null,
+          source: snapshot?.source ?? null,
+          capturedAt: snapshot?.capturedAt.toISOString() ?? null,
+        },
+        billingActivity: {
+          amount: this.asMoney(this.breakdownTotal(activityBreakdown)),
+          subscriptions: billingAccountIds.size,
+          breakdown: activityBreakdown,
           proratedSubscriptionCharges: {
             amount: this.asMoney(this.breakdownTotal(prorationBreakdown)),
             charges: proratedObligations.size,
@@ -168,8 +175,8 @@ export class SubscriptionRevenueReportHandler {
           source: 'Stripe charges matched to local subscription receipts',
         },
         variance: {
-          gross: this.asMoney(stripeSummary.grossCaptured - expectedAmount),
-          net: this.asMoney(stripeSummary.netReceived - expectedAmount),
+          gross: expectedAmount === null ? null : this.asMoney(stripeSummary.grossCaptured - expectedAmount),
+          net: expectedAmount === null ? null : this.asMoney(stripeSummary.netReceived - expectedAmount),
         },
         failedPayments: {
           count: failedReceipts.length,
@@ -182,13 +189,13 @@ export class SubscriptionRevenueReportHandler {
         period: this.period(nextMonthStart, followingMonthStart),
         scheduledCashCollections: {
           amount: this.asMoney(projectedAmount),
-          subscriptions: (projectedBillings as any[]).length,
+          subscriptions: projectionBreakdown.monthly.subscriptions + projectionBreakdown.yearly.subscriptions,
           breakdown: projectionBreakdown,
         },
         collectionRisk: {
           amount: this.asMoney(atRiskAmount),
           subscriptions: atRiskSubscriptions,
-          reason: 'Subscription has no vaulted payment method or is marked as needing a payment update',
+          reason: 'Pending cancellations are excluded from next month’s scheduled collections.',
         },
         normalizedMonthlyRecurringRevenue: {
           amount: this.asMoney(normalizedMrr),
@@ -201,19 +208,7 @@ export class SubscriptionRevenueReportHandler {
     };
   }
 
-  private findScheduledBillings(start: Date, end: Date) {
-    return BillingAccount.find({
-      nextBillingDate: { $gte: start, $lt: end },
-      status: { $in: ['active', 'trialing'] },
-      pendingCancellation: { $ne: true },
-      plan: { $exists: true, $ne: null },
-    })
-      .populate('plan')
-      .populate('scheduledPlanChange.plan')
-      .lean();
-  }
-
-  private getScheduledBillingAmount(billing: any, billingDate: Date): { amount: number; cycle: BillingCycle } {
+  private getScheduledBillingAmount(billing: ProjectionBillingAccount, billingDate: Date): { amount: number; cycle: BillingCycle } {
     const scheduledChange = billing.scheduledPlanChange;
     const useScheduledChange =
       scheduledChange?.plan &&

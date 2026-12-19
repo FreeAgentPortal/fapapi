@@ -1,4 +1,5 @@
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import AthleteService from '../service/AthleteService';
 import ProfileService from '../service/ProfileService';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
@@ -22,6 +23,11 @@ router.route('/health').get((req, res) => {
 });
 
 router.route('/').get(service.getResources);
+router.get(
+  '/espn-preview/:espnId',
+  rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false }),
+  profileService.previewEspn
+);
 router.get(
   '/manage',
   AuthMiddleware.protect,

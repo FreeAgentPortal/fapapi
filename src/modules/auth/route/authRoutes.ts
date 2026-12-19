@@ -14,7 +14,7 @@ import { AdminAuthService } from '../service/AdminAuth.service';
 
 const router = express.Router();
 
-const authService = new AuthService(new AuthenticationHandler(), new PasswordRecoveryHandler(), new RegisterHandler());
+const authService = new AuthService(new AuthenticationHandler(), new PasswordRecoveryHandler(), () => new RegisterHandler());
 const adminAuthService = new AdminAuthService();
 
 router.use('/feature', featureRoutes);

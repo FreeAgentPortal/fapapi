@@ -3,6 +3,7 @@ import Receipt from '../../models/Receipt';
 import MonthlyRevenueForecast from '../../models/MonthlyRevenueForecast';
 import { MonthlyRevenueForecastService } from '../MonthlyRevenueForecastService';
 import { YearlySubscriptionRevenueHandler } from '../../handlers/YearlySubscriptionRevenue.handler';
+import { SubscriptionRevenueReportHandler } from '../../handlers/SubscriptionRevenueReport.handler';
 import { StripeSubscriptionReconciliation } from '../../classes/StripeSubscriptionReconciliation';
 import { buildMissingForecastSnapshots, type StoredMonthlyForecast } from '../../utils/monthlyRevenueForecast';
 import { projectExistingSubscriptions } from '../../utils/yearlyRevenueProjection';
@@ -39,6 +40,39 @@ describe('monthly revenue snapshot persistence and reporting', () => {
     jest.spyOn(logger, 'info').mockImplementation(() => {});
   });
   afterEach(() => jest.restoreAllMocks());
+
+  it('uses December’s locked collectible amount and count, keeping cancellations separate from scheduled cash', async () => {
+    const december = new Date('2026-12-19T12:00:00Z');
+    const snapshot: StoredMonthlyForecast = {
+      _id: 'USD:2026-12', month: '2026-12', currency: 'USD', timezone: 'UTC', calculationVersion: 2,
+      source: 'month_boundary', capturedAt: new Date('2026-12-01T00:00:00.045Z'),
+      contracted: 1023.54, collectible: 638.74, atRisk: 384.80, charges: 38, collectibleCharges: 27, atRiskCharges: 11,
+    };
+    const lookup = jest.spyOn(MonthlyRevenueForecast, 'findById').mockReturnValue(query(snapshot) as any);
+    const january = { ...billing, nextBillingDate: new Date('2027-01-01T00:00:00Z') };
+    jest.mocked(BillingAccount.find).mockReturnValue(query([
+      january, { ...january, pendingCancellation: true }, { ...january, needsUpdate: true },
+      { ...january, vaulted: false }, { ...january, credits: 100 }, billing,
+    ]) as any);
+    jest.spyOn(StripeSubscriptionReconciliation.prototype, 'reconcilePeriod').mockResolvedValue({
+      summary: { grossCaptured: 649.55, netReceived: 625.50, failedChargeAttempts: 0 },
+    } as any);
+    const handler = new SubscriptionRevenueReportHandler({} as any);
+    const report = await handler.generateReport(december);
+    expect(lookup).toHaveBeenCalledWith('USD:2026-12');
+    expect(report.currentMonth.expected).toMatchObject({ amount: 638.74, charges: 27 });
+    expect(report.currentMonth.variance).toEqual({ gross: 10.81, net: -13.24 });
+    expect(report.nextMonthProjection.scheduledCashCollections).toMatchObject({ amount: 100, subscriptions: 1 });
+    expect(report.nextMonthProjection.collectionRisk).toMatchObject({ amount: 100, subscriptions: 1 });
+    expect(report.nextMonthProjection.normalizedMonthlyRecurringRevenue).toMatchObject({ amount: 200, activeSubscriptions: 2 });
+    lookup.mockReturnValue(query({ ...snapshot, collectibleCharges: undefined }) as any);
+    expect((await handler.generateReport(december)).currentMonth.expected).toMatchObject({ amount: 638.74, charges: null });
+    lookup.mockReturnValue(query({ ...snapshot, collectible: 0, collectibleCharges: 0 }) as any);
+    expect((await handler.generateReport(december)).currentMonth.expected).toMatchObject({ amount: 0, charges: 0 });
+    lookup.mockReturnValue(query(null) as any);
+    expect((await handler.generateReport(december)).currentMonth.variance).toEqual({ gross: null, net: null });
+    expect(MonthlyRevenueForecast.updateOne).not.toHaveBeenCalled();
+  });
 
   it('previews candidates without writing and only requests successful USD Stripe subscription history', async () => {
     const result = await MonthlyRevenueForecastService.initialize(now, true);

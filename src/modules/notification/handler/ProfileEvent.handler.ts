@@ -8,6 +8,20 @@ import Notification from '../model/Notification';
 import { SMSService } from '../sms/SMSService';
 
 export default class ProfileEventHandler {
+  espnImportFailed = async ({ profileId, userId }: { profileId: string; userId: EspnProfileImport['userId'] }): Promise<void> => {
+    if (!userId || !profileId) return;
+    const profile = await AthleteModel.exists({ _id: profileId, userId, isTestAccount: { $ne: true } });
+    if (!profile) return;
+    const user = await User.findOne({ _id: userId, isActive: { $ne: false } }).select('profileRefs.athlete').lean();
+    if (String(user?.profileRefs?.athlete) !== profileId) return;
+
+    await Notification.insertNotification(
+      userId, null, 'ESPN import failed',
+      'Your account is ready, but we couldn’t import your ESPN details. Please contact support for help.',
+      'athlete.espnImportFailed', profile._id, `espn-registration-failed:${profileId}`
+    );
+  };
+
   profilePopulated = async (event: EspnProfileImport): Promise<void> => {
     const { profileId, userId, importedAt } = event;
     if (!userId || !profileId) return;

@@ -11,12 +11,13 @@ export default class AuthService {
   constructor(
     private readonly authHandler: AuthenticationHandler,
     private readonly passwordRecoveryHandler: PasswordRecoveryHandler,
-    private readonly registerHandler: RegisterHandler
+    private readonly createRegisterHandler: () => RegisterHandler
   ) {}
 
   public register = async (req: Request, res: Response): Promise<Response> => {
     try {
-      const result = await this.registerHandler.execute(req.body);
+      // RegisterHandler holds the user and profile references for one signup.
+      const result = await this.createRegisterHandler().execute(req.body);
 
       eventBus.publish('email.verify', {
         user: result.user,
@@ -86,7 +87,7 @@ export default class AuthService {
 
   public verifyEmail = async (req: Request, res: Response): Promise<Response> => {
     try {
-      const result = await this.registerHandler.verifyEmail(req.body.token as any);
+      const result = await this.createRegisterHandler().verifyEmail(req.body.token as any);
 
       // Emit event for email verification
       eventBus.publish('email.verified', {
@@ -106,7 +107,7 @@ export default class AuthService {
       if (!email) {
         return res.status(400).json({ error: 'Email is required' });
       }
-      const result = await this.registerHandler.setEmailVerificationToken(email);
+      const result = await this.createRegisterHandler().setEmailVerificationToken(email);
 
       // Emit event for resending verification email
       eventBus.publish('email.verify', {

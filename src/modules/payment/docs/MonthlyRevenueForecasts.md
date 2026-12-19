@@ -3,7 +3,15 @@
 The yearly report separates **remaining collections** from the **full-month forecast used by the chart**.
 
 - `timeline[].projectedContracted`, `projectedCollectible`, `projectedAtRisk`, and `projectedCharges` continue to describe remaining collections. Full-year totals and acquisition scenarios use these values.
-- `timeline[].monthlyForecast` contains `contracted`, `collectible`, `atRisk`, `charges`, `source`, and `capturedAt`. The chart uses these amounts. Do not add saved forecasts to collected revenue when calculating annual totals.
+- `timeline[].monthlyForecast` contains `contracted`, `collectible`, `atRisk`, `charges`, `collectibleCharges`, `atRiskCharges`, `source`, and `capturedAt`. The chart uses these amounts. Do not add saved forecasts to collected revenue when calculating annual totals.
+
+## Admin subscription revenue
+
+The dashboard and full subscription report both read `GET /payment/admin/subscription-revenue`. For the current UTC month, `currentMonth.expected.amount` and `currentMonth.expected.charges` come from the same saved `collectible` and `collectibleCharges` values used by the yearly report. The response includes `source` and `capturedAt`. A charge count can differ from a count of distinct subscriptions. Earlier snapshots without a collectible count return a null count while keeping the saved amount visible.
+
+Gross and net variance compare actual collections with that same amount. A saved zero remains valid. When there is no snapshot, expected amount and variances are null and the admin views show no saved forecast. The yearly chart can still show its live fallback until capture. Reading either report leaves snapshots unchanged.
+
+The live subscription count, billing cycle breakdown and prorations are available separately in `currentMonth.billingActivity`. Deploy the updated admin views before or together with the API. Older admin builds expect the previous fields.
 
 ## Saved baselines
 
@@ -28,10 +36,14 @@ npx ts-node src/modules/payment/scripts/initializeRevenueForecasts.ts --dry-run
 npx ts-node src/modules/payment/scripts/initializeRevenueForecasts.ts --apply
 ```
 
-Dry-run lists only missing candidates and does not create collections, indexes, or snapshots. Apply inserts missing records and leaves existing records unchanged. Deploy the additive API, inspect initialization output, then deploy the admin chart. The frontend accepts the previous API shape during rollout.
+Dry-run lists only missing candidates and does not create collections, indexes, or snapshots. Apply inserts missing records and leaves existing records unchanged.
 
 If initialization fails, inspect the `[RevenueForecast]` server log, resolve database access or availability, and rerun the command or allow the next billing run to retry. Never delete saved baselines to refresh live forecasts.
 
 ## Forecast calculation
 
-Credits are consumed across future charges in integer cents. Renewal dates use the role-specific billing policies with an explicit UTC reporting option; collection keeps its existing local-time default. Professional monthly subscriptions recur every 30 days. Annual subscriptions preserve their anniversary, and an overdue account contributes one immediate charge before resuming its stored anchor. Pending cancellations, suspended accounts, and inactive accounts remain excluded.
+Version 3 saves separate collectible and at-risk counts. Only positive charges after credits count. Successful receipts used for backfill or mid-month initialization count as collectible. The two counts sum to `charges`. Older baselines keep their original amounts and risk rules. The December 2026 version 2 snapshot was supplemented with its verified charge counts only.
+
+An active or trialing account needs a plan, a valid billing date, a vaulted payment method and no payment update flag. A date before the current UTC day is overdue. These exclusions apply before calculating future revenue and run rates. Renewals due today stay eligible through the UTC day. A pending cancellation on an otherwise eligible account contributes only its next renewal to contracted revenue and cancellation risk. It contributes nothing to collectible revenue or scheduled cash collections.
+
+Credits are consumed across future charges in integer cents. Renewal dates use the role-specific billing policies in UTC for reporting. Professional monthly subscriptions recur every 30 days. Annual subscriptions preserve their anniversary. Payment collection, cancellation processing and retries use their existing rules.

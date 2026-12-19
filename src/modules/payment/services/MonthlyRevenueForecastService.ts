@@ -7,6 +7,10 @@ import { buildMissingForecastSnapshots, forecastId, utcMonthKey, type StoredMont
 import logger from '../../../utils/logger';
 
 export class MonthlyRevenueForecastService {
+  static async getSnapshot(date: Date): Promise<StoredMonthlyForecast | null> {
+    return MonthlyRevenueForecast.findById(forecastId(utcMonthKey(date))).lean();
+  }
+
   static async getSnapshots(year: number): Promise<StoredMonthlyForecast[]> {
     return MonthlyRevenueForecast.find({
       _id: { $gte: forecastId(`${year}-01`), $lt: forecastId(`${year + 1}-01`) },

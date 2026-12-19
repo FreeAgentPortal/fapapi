@@ -79,20 +79,22 @@ describe('yearly subscription projection', () => {
     expect(result.timeline.slice(9).map((month) => month.contracted)).toEqual([100, 100, 200]);
   });
 
-  it('retains the stored rolling anchor after an overdue renewal', () => {
+  it('excludes overdue rolling renewals until their billing date is corrected', () => {
     const result = projectExistingSubscriptions([
       billing({ profileType: 'professional', nextBillingDate: '2026-09-02T12:00:00Z' }),
     ], new Date('2026-10-05T12:00:00Z'), YEAR_END);
-    expect(result.timeline.slice(9).map((month) => month.contracted)).toEqual([100, 100, 200]);
+    expect(result.timeline.slice(9).map((month) => month.contracted)).toEqual([0, 0, 0]);
+    expect(result.excluded.overdue).toBe(1);
+    expect(result.runRate.activeSubscriptions).toBe(0);
   });
 
-  it('keeps an annual anniversary instead of moving an overdue renewal to this month next year', () => {
+  it('excludes overdue annual charges and their future anniversaries', () => {
     const result = projectExistingSubscriptions([
       billing({ isYearly: true, nextBillingDate: '2025-12-20T12:00:00Z' }),
     ], new Date('2026-01-10T12:00:00Z'), YEAR_END);
-    expect(result.timeline[0].contracted).toBe(1080);
-    expect(result.timeline[11].contracted).toBe(1080);
-    expect(result.totals.charges).toBe(2);
+    expect(result.timeline[0].contracted).toBe(0);
+    expect(result.timeline[11].contracted).toBe(0);
+    expect(result.totals.charges).toBe(0);
   });
 
   it('keeps January renewals outside the December reporting year', () => {
@@ -127,43 +129,49 @@ describe('yearly subscription projection', () => {
     ]));
   });
 
-  it('separates collectible revenue from at-risk revenue', () => {
+  it('removes blocked accounts from all projections, including pending cancellations with unusable payments', () => {
     const result = projectExistingSubscriptions([
       billing(),
       billing({ vaulted: false }),
       billing({ needsUpdate: true }),
+      billing({ needsUpdate: true, pendingCancellation: true }),
     ], NOW, YEAR_END);
 
-    expect(result.totals).toEqual({ contracted: 1200, collectible: 400, atRisk: 800, charges: 12 });
+    expect(result.totals).toEqual({ contracted: 400, collectible: 400, atRisk: 0, charges: 4 });
+    expect(result.excluded).toMatchObject({ needsUpdate: 2, missingPaymentMethod: 1 });
     expect(result.runRate).toEqual(expect.objectContaining({
-      contractedMrr: 300,
+      contractedMrr: 100,
       collectibleMrr: 100,
-      atRiskMrr: 200,
+      atRiskMrr: 0,
     }));
   });
 
-  it('excludes pending cancellations, suspended accounts, and inactive accounts', () => {
+  it('counts only the next pending cancellation as at risk and excludes suspended and inactive accounts', () => {
     const result = projectExistingSubscriptions([
       billing({ pendingCancellation: true }),
       billing({ status: 'suspended' }),
       billing({ status: 'inactive' }),
     ], NOW, YEAR_END);
 
-    expect(result.totals.contracted).toBe(0);
+    expect(result.totals).toEqual({ contracted: 100, collectible: 0, atRisk: 100, charges: 1 });
+    expect(result.runRate).toMatchObject({ contractedMrr: 100, collectibleMrr: 0, atRiskMrr: 100 });
+    expect(result.timeline[8]).toMatchObject({ charges: 1, collectibleCharges: 0, atRiskCharges: 1 });
+    expect(result.timeline[9].charges).toBe(0);
     expect(result.excluded).toEqual(expect.objectContaining({
-      pendingCancellation: 1,
       suspended: 1,
       inactive: 1,
     }));
   });
 
-  it('projects an overdue eligible subscription once immediately and then resumes monthly', () => {
+  it('keeps renewals due today and excludes even the last second of the prior UTC day', () => {
     const result = projectExistingSubscriptions([
-      billing({ nextBillingDate: '2026-07-01T00:00:00.000Z' }),
+      billing({ nextBillingDate: '2026-08-18T23:59:59.999Z' }),
+      billing({ nextBillingDate: '2026-08-19T00:00:00.000Z' }),
     ], NOW, YEAR_END);
 
     expect(result.totals).toEqual({ contracted: 500, collectible: 500, atRisk: 0, charges: 5 });
-    expect(result.timeline[7].contracted).toBe(100);
+    expect(result.excluded.overdue).toBe(1);
+    expect(result.timeline[7]).toMatchObject({ contracted: 100, collectibleCharges: 1, atRiskCharges: 0 });
     expect(result.timeline[8].contracted).toBe(100);
   });
 });

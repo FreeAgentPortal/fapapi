@@ -1,4 +1,4 @@
-import { Response } from 'express';
+import { Request, Response } from 'express';
 import error from '../../../../middleware/error';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../../middleware/asyncHandler';
@@ -20,6 +20,15 @@ export default class ProfileService {
   public setTestAccount = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
       const payload = await this.handler.setTestAccount(req.params.id, req.body?.isTestAccount);
+      return res.status(200).json({ success: true, payload });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
+  public previewEspn = asyncHandler(async (req: Request, res: Response): Promise<Response> => {
+    try {
+      const payload = await this.handler.previewEspn(req.params.espnId);
       return res.status(200).json({ success: true, payload });
     } catch (err) {
       return error(err, req, res);

@@ -73,7 +73,24 @@ export class ProfileActionsHandler {
     return profile;
   }
 
-  async populateFromEspn(profileId: string, input: unknown): Promise<IAthlete> {
+  async previewEspn(espnId: string) {
+    if (!/^\d{1,12}$/.test(espnId)) throw new ErrorUtil('Invalid ESPN player ID', 400);
+
+    // Signup is public. Only return the ESPN details needed to recognize a player.
+    const { data } = await fetchEspnAthlete(espnId);
+    const fullName = data.fullName?.trim() || data.displayName?.trim();
+    if (!fullName) throw new ErrorUtil('ESPN did not return a player name', 502);
+    const photo = data.headshot?.href;
+    return {
+      espnId,
+      fullName,
+      profileImageUrl: photo && /^https:\/\/a\.espncdn\.com\/i\/headshots\//i.test(photo) ? photo : null,
+      college: (await resolveCollegeName(data.college)) || null,
+      position: data.position?.name?.trim() || data.position?.abbreviation?.trim() || null,
+    };
+  }
+
+  async populateFromEspn(profileId: string, input: unknown, registrationUserId?: IAthlete['userId']): Promise<IAthlete> {
     const espnId = typeof input === 'string' ? input.trim() : input;
     if (!isObjectIdOrHexString(profileId)) throw new ErrorUtil('Invalid athlete profile ID', 400);
     if (typeof espnId !== 'string' || !/^\d+$/.test(espnId)) {
@@ -81,7 +98,8 @@ export class ProfileActionsHandler {
     }
 
     // Read stored values without schema defaults or casts hiding legacy data.
-    const profile = await AthleteModel.findById(profileId).lean();
+    const target = { _id: profileId, ...(registrationUserId && { userId: registrationUserId }) };
+    const profile = await AthleteModel.findOne(target).lean();
     if (!profile) throw new ErrorUtil('Athlete profile not found', 404);
     if (profile.espnid && profile.espnid !== espnId) {
       throw new ErrorUtil('This athlete is already linked to another ESPN ID', 409);
@@ -97,7 +115,7 @@ export class ProfileActionsHandler {
       // Check the actual fields atomically, even for edits that bypass updatedAt.
       const saved = await AthleteModel.findOneAndUpdate(
         {
-          _id: profileId,
+          ...target,
           updatedAt: profile.updatedAt,
           $expr: {
             $and: [
@@ -119,7 +137,7 @@ export class ProfileActionsHandler {
       if (!saved) throw new ErrorUtil('Profile changed. Refresh the athlete and try again.', 409);
       if (saved.userId && !saved.isTestAccount) {
         // Only the fields written by this import belong in the notice. Read
-        // their final values after Mongoose casting, excluding the admin-supplied ID.
+        // their final values after Mongoose casting, excluding the supplied ID.
         const paths = Object.keys(updates).filter(path => path !== 'links');
         if (paths.length || links.length) {
           const event: EspnProfileImport = {
@@ -145,6 +163,7 @@ export class ProfileActionsHandler {
 type EspnAthlete = {
   id: string;
   fullName?: string;
+  displayName?: string;
   college?: { name?: string; $ref?: string };
   dateOfBirth?: string;
   height?: number;

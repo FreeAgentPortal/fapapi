@@ -1,4 +1,5 @@
 import BillingAccount from '../../../auth/model/BillingAccount';
+import BillingCreditEntry from '../../../auth/model/BillingCreditEntry';
 import SmartRetriesService from '../SmartRetriesService';
 import PaymentProcessor from '../../classes/PaymentProcess';
 
@@ -57,7 +58,15 @@ describe('SmartRetries collection and recovery', () => {
       processor: 'stripe', paymentProcessorData: { stripe: { customer: { id: 'cus' }, paymentMethod: { id: 'pm_old' } } },
     };
     charge = jest.fn().mockResolvedValue(declined);
-    receipt = jest.fn().mockResolvedValue({});
+    receipt = jest.fn().mockResolvedValue({ _id: 'receipt' });
+    jest.spyOn(BillingAccount.db, 'transaction').mockImplementation((async (work: any) => {
+      const before = structuredClone(account);
+      try { return await work({}); } catch (err) { account = before; throw err; }
+    }) as any);
+    jest.spyOn(BillingAccount, 'findById').mockImplementation((() => ({
+      select() { return this; }, session() { return this; }, lean: async () => structuredClone(account),
+    })) as any);
+    jest.spyOn(BillingCreditEntry, 'create').mockImplementation((async (entries: any[]) => entries) as any);
     processor = { getProcessorName: () => 'stripe', processPayment: charge } as any;
     jest.spyOn(BillingAccount, 'findOne').mockImplementation(((filter: any) => {
       const snapshot = matches(account, filter) ? structuredClone(account) : null;
@@ -91,6 +100,7 @@ describe('SmartRetries collection and recovery', () => {
       expect(account.nextBillingDate.toISOString()).toBe('2026-10-01T00:00:00.000Z');
     }
     expect(account.smartRetries.nextAttemptAt).toBeUndefined();
+    expect(BillingCreditEntry.create).not.toHaveBeenCalled();
     expect(charge).toHaveBeenCalledTimes(5);
     expect(receipt).toHaveBeenCalledTimes(5);
     expect(charge.mock.calls.every(([details]) => details.amount === 8)).toBe(true);
@@ -108,6 +118,10 @@ describe('SmartRetries collection and recovery', () => {
     expect(account.credits).toBe(0);
     expect(account.nextBillingDate.toISOString()).toBe('2026-10-31T00:00:00.000Z');
     expect((await collect(successDay)).skipped).toBe(true);
+    expect(BillingCreditEntry.create).toHaveBeenCalledTimes(1);
+    expect(BillingCreditEntry.create).toHaveBeenCalledWith([expect.objectContaining({
+      kind: 'renewal', receiptId: 'receipt', beforeCents: 200, changeCents: -200, afterCents: 0,
+    })], expect.objectContaining({ session: expect.anything() }));
   });
 
   it('keeps the annual renewal anchor after recovery', async () => {
@@ -125,6 +139,19 @@ describe('SmartRetries collection and recovery', () => {
     expect(account.credits).toBe(2);
     expect(account.smartRetries).toBeUndefined();
     expect(receipt.mock.calls[0][1].data.covered_by_credits).toBe(true);
+    expect(BillingCreditEntry.create).toHaveBeenCalledWith([expect.objectContaining({
+      actorName: 'Automatic billing', beforeCents: 1200, changeCents: -1000, afterCents: 200,
+    })], expect.anything());
+  });
+
+  it('rolls back credit settlement and holds the attempt for review if the ledger fails', async () => {
+    charge.mockResolvedValue(succeeded);
+    (BillingCreditEntry.create as jest.Mock).mockRejectedValueOnce(new Error('Ledger unavailable'));
+    await collect(0);
+    expect(account.credits).toBe(2);
+    expect(account.smartRetries.status).toBe('review');
+    expect((await collect(1)).skipped).toBe(true);
+    expect(charge).toHaveBeenCalledTimes(1);
   });
 
   it('supports legacy accounts without a stored credits field', async () => {
@@ -132,6 +159,16 @@ describe('SmartRetries collection and recovery', () => {
     charge.mockResolvedValue(succeeded);
     await collect(0);
     expect(account.smartRetries).toBeUndefined();
+    expect(BillingCreditEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps a genuinely free renewal separate from credit usage', async () => {
+    account.plan.price = 0;
+    await collect(0);
+    expect(account.credits).toBe(2);
+    expect(receipt.mock.calls[0][1].data.covered_by_credits).toBe(false);
+    expect(receipt.mock.calls[0][1].transactionId).toMatch(/^FREE_/);
+    expect(BillingCreditEntry.create).not.toHaveBeenCalled();
   });
 
   it('does not charge before the retry date or more than once on its day', async () => {
@@ -282,6 +319,9 @@ describe('SmartRetries collection and recovery', () => {
     await collect(1);
     expect(charge.mock.calls[1][0].amount).toBe(8);
     expect(account.credits).toBe(3);
+    expect(BillingCreditEntry.create).toHaveBeenCalledWith([expect.objectContaining({
+      beforeCents: 500, changeCents: -200, afterCents: 300,
+    })], expect.anything());
     expect(receipt.mock.calls[1][3].price).toBe(10);
   });
 
