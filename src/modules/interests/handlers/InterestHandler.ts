@@ -323,10 +323,10 @@ export class InterestHandler {
     const billing = await BillingAccount.findOne({ profileId: athleteProfileId }).populate('plan').lean();
     if (!billing || !['active', 'trialing'].includes(billing.status) || billing.needsUpdate === true) return 0;
 
-    const billingEntitlement = (billing.entitlements as any)?.teamInterestsPerMonth;
-    const planEntitlement = (billing.plan as any)?.entitlements?.teamInterestsPerMonth;
-    const resolved = billingEntitlement === null || billingEntitlement === undefined ? Number(planEntitlement) : Number(billingEntitlement);
-    return Number.isFinite(resolved) ? Math.max(0, Math.floor(resolved)) : 0;
+    // billing.entitlements is a snapshot from plan selection, not an individual grant.
+    const planLimit = billing.plan?.entitlements?.teamInterestsPerMonth ?? 0;
+    const minimum = billing.entitlementOverrides?.teamInterestsPerMonth ?? 0;
+    return Math.max(0, Number.isFinite(planLimit) ? Math.floor(planLimit) : 0, Number.isSafeInteger(minimum) ? minimum : 0);
   }
 
   private async requireActiveAthlete(athleteProfileId: string): Promise<IAthlete> {

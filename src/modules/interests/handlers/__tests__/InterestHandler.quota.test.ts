@@ -25,18 +25,18 @@ describe('InterestHandler quota eligibility', () => {
     ['Allstar', 10],
     ['Elite', 25],
   ])('returns the configured %s allowance', async (_name, limit) => {
-    mockBilling({ status: 'active', needsUpdate: false, entitlements: { teamInterestsPerMonth: limit } });
+    mockBilling({ status: 'active', needsUpdate: false, plan: { entitlements: { teamInterestsPerMonth: limit } } });
 
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit, used: 0, remaining: limit });
   });
 
   it('allows a trialing account in good standing', async () => {
-    mockBilling({ status: 'trialing', needsUpdate: false, entitlements: { teamInterestsPerMonth: 10 } });
+    mockBilling({ status: 'trialing', needsUpdate: false, plan: { entitlements: { teamInterestsPerMonth: 10 } } });
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit: 10 });
   });
 
   it.each(['suspended', 'inactive'])('gives a %s account no allowance', async (status) => {
-    mockBilling({ status, needsUpdate: false, entitlements: { teamInterestsPerMonth: 25 } });
+    mockBilling({ status, needsUpdate: false, entitlementOverrides: { teamInterestsPerMonth: 25 } });
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit: 0, remaining: 0 });
   });
 
@@ -47,7 +47,7 @@ describe('InterestHandler quota eligibility', () => {
     jest.restoreAllMocks();
     jest.spyOn(AthleteModel, 'findById').mockResolvedValue({ _id: athleteId, isActive: true } as any);
     jest.spyOn(InterestQuotaUsageModel, 'findOne').mockReturnValue({ lean: jest.fn().mockResolvedValue(null) } as any);
-    mockBilling({ status: 'active', needsUpdate: true, entitlements: { teamInterestsPerMonth: 25 } });
+    mockBilling({ status: 'active', needsUpdate: true, entitlementOverrides: { teamInterestsPerMonth: 25 } });
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit: 0 });
   });
 
@@ -61,21 +61,38 @@ describe('InterestHandler quota eligibility', () => {
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit: 3 });
   });
 
+  it.each([
+    [0, 3, undefined, 3],
+    [30, 3, null, 3],
+    [30, 0, null, 0],
+    [0, 3, 10, 10],
+    [0, 12, 10, 12],
+    [30, 12, 0, 12],
+    [30, 10, 10, 10],
+    [30, null, 10, 10],
+  ])('ignores snapshot %s and takes the higher of plan %s and individual minimum %s', async (snapshot, plan, minimum, limit) => {
+    mockBilling({
+      status: 'active',
+      entitlements: { teamInterestsPerMonth: snapshot },
+      plan: { entitlements: { teamInterestsPerMonth: plan } },
+      entitlementOverrides: { teamInterestsPerMonth: minimum },
+    });
+    await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit, remaining: limit });
+  });
+
   it('applies upgrades and downgrades against current-month usage immediately', async () => {
     jest.spyOn(InterestQuotaUsageModel, 'findOne').mockReturnValue({ lean: jest.fn().mockResolvedValue({ used: 10 }) } as any);
 
-    mockBilling({ status: 'active', needsUpdate: false, entitlements: { teamInterestsPerMonth: 25 } });
+    const plan = { entitlements: { teamInterestsPerMonth: 25 } };
+    mockBilling({ status: 'active', needsUpdate: false, plan, entitlements: { teamInterestsPerMonth: 25 } });
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit: 25, used: 10, remaining: 15 });
 
-    jest.restoreAllMocks();
-    jest.spyOn(AthleteModel, 'findById').mockResolvedValue({ _id: athleteId, isActive: true } as any);
-    jest.spyOn(InterestQuotaUsageModel, 'findOne').mockReturnValue({ lean: jest.fn().mockResolvedValue({ used: 10 }) } as any);
-    mockBilling({ status: 'active', needsUpdate: false, entitlements: { teamInterestsPerMonth: 3 } });
+    plan.entitlements.teamInterestsPerMonth = 3;
     await expect(new InterestHandler().getQuota(athleteId.toString())).resolves.toMatchObject({ limit: 3, used: 10, remaining: 0 });
   });
 
   it('starts a new UTC month with zero usage when no usage document exists', async () => {
-    mockBilling({ status: 'active', needsUpdate: false, entitlements: { teamInterestsPerMonth: 3 } });
+    mockBilling({ status: 'active', needsUpdate: false, plan: { entitlements: { teamInterestsPerMonth: 3 } } });
     const quota = await new InterestHandler().getQuota(athleteId.toString(), new Date('2026-04-01T00:00:00.000Z'));
 
     expect(quota).toMatchObject({ period: '2026-04', used: 0, remaining: 3 });

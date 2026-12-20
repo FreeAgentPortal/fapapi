@@ -49,6 +49,9 @@ export interface BillingAccountType extends mongoose.Document {
   payor: UserType;
   plan: PlanType;
   entitlements?: PlanEntitlements;
+  entitlementOverrides?: {
+    teamInterestsPerMonth?: number | null;
+  };
   // is yearly? whether or not the subscription is yearly
   isYearly?: boolean;
   // Payment processor specific data map
@@ -153,6 +156,18 @@ const Schema = new mongoose.Schema(
         type: Number,
         min: 0,
         default: null,
+      },
+    },
+    // Individual minimums persist independently of current and scheduled plan snapshots.
+    entitlementOverrides: {
+      teamInterestsPerMonth: {
+        type: Number,
+        cast: false,
+        min: 0,
+        validate: {
+          validator: (value: number | null) => value == null || Number.isSafeInteger(value),
+          message: 'The monthly Express Interest minimum must be a whole number.',
+        },
       },
     },
     scheduledPlanChange: {
