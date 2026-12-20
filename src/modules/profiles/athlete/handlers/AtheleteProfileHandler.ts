@@ -3,6 +3,7 @@ import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import BillingAccount from '../../../auth/model/BillingAccount';
 import mongoose from 'mongoose';
 import { CRUDHandler, PaginationOptions } from '../../../../utils/baseCRUD';
+import { BillingValidator } from '../../../../utils/billingValidation';
 
 export interface AthleteProfileInput {
   fullName: string;
@@ -53,7 +54,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
   async getProfile(data: any): Promise<IAthlete> {
     const profile = await this.fetch(data.id);
     if (!profile) throw new ErrorUtil('Unable to fetch Profile', 400);
-    const billing = await BillingAccount.findOne({ profileId: profile._id });
+    const billing = await BillingAccount.findOne({ profileId: profile._id }).populate('plan');
     if (!billing) {
       throw new ErrorUtil('billing information not found', 400);
     }
@@ -61,7 +62,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
     console.info(`[AthleteProfileHandler] - Fetching Details for profile ${profile._id}`);
     return {
       ...profile,
-      needsBillingSetup: isAgentManaged ? false : !billing.vaulted,
+      needsBillingSetup: !isAgentManaged && BillingValidator.needsBillingUpdate(billing),
     } as any as IAthlete;
   }
 

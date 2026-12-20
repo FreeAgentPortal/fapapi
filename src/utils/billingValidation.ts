@@ -15,6 +15,20 @@ export interface BillingValidationResult {
  * Utility class for performing comprehensive billing account validation
  */
 export class BillingValidator {
+  private static canDeferCardSetup(billing: BillingAccountType): boolean {
+    if (!billing.plan || billing.pendingRemoval || !['active', 'trialing'].includes(billing.status)) return false;
+    if (['pending', 'processing', 'failed'].includes(billing.initialSubscriptionChargeStatus ?? '')) return false;
+
+    // The scheduler ends access by marking the subscription inactive. A cancellation
+    // needs no payment method, even if removal previously set needsUpdate.
+    if (billing.pendingCancellation) return true;
+
+    // Removing a card alone does not cancel renewal. Require a card again when
+    // the existing period expires, without bypassing failed or unfinished setup.
+    return !billing.vaulted && Boolean(billing.processor) && !billing.smartRetries &&
+      !!billing.nextBillingDate && billing.nextBillingDate > new Date();
+  }
+
   /**
    * Performs a comprehensive check to determine if billing account needs updates
    * @param billing - The billing account to validate
@@ -28,6 +42,10 @@ export class BillingValidator {
         severity: 'critical',
         recommendations: ['Create a billing account to continue using the service'],
       };
+    }
+
+    if (this.canDeferCardSetup(billing)) {
+      return { needsUpdate: false, reasons: [], severity: 'info', recommendations: [] };
     }
 
     const reasons: string[] = [];
@@ -135,7 +153,7 @@ export class BillingValidator {
   }
 
   /**
-   * Check if account is in good standing (active and vaulted)
+   * Check if the active account can use its current plan.
    * @param billing - The billing account to check
    * @returns boolean indicating if account is in good standing
    */
@@ -145,7 +163,8 @@ export class BillingValidator {
       return false;
     }
     const isActiveFreePlan = billing.status === 'active' && Number(billing.plan?.price) === 0;
-    const result = billing.status === 'active' && (isActiveFreePlan || billing.vaulted === true) && !billing.needsUpdate;
+    const result = billing.status === 'active' &&
+      (this.canDeferCardSetup(billing) || ((isActiveFreePlan || billing.vaulted === true) && !billing.needsUpdate));
     logger.debug({ status: billing.status, isActiveFreePlan, vaulted: billing.vaulted, needsUpdate: billing.needsUpdate, result }, 'isAccountInGoodStanding: result');
     return result;
   }

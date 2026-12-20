@@ -50,9 +50,15 @@ export default class SmartRetriesService {
 
   static assertPlanChangeAllowed(billing: BillingAccountType): void {
     if (billing.pendingRemoval) throw new ErrorUtil('Account removal is pending.', 409);
+    if (billing.pendingCancellation) throw new ErrorUtil('Your current plan stays in place until cancellation takes effect.', 409);
     if (billing.smartRetries) throw new ErrorUtil('Resolve the outstanding subscription payment before changing plans or billing cycle', 409);
-    // Guard against a scheduler claiming the account after this check.
-    billing.$where = { ...billing.$where, pendingRemoval: { $ne: true }, smartRetries: { $exists: false } };
+    // Cancellation or a renewal claim may arrive between the read and save.
+    billing.$where = {
+      ...billing.$where,
+      pendingRemoval: { $ne: true },
+      pendingCancellation: { $ne: true },
+      smartRetries: { $exists: false },
+    };
   }
 
   static assertCardChangeAllowed(billing: BillingAccountType): void {
