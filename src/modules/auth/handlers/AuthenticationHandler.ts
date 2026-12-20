@@ -24,7 +24,7 @@ export class AuthenticationHandler {
     }
 
     const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+password');
-    if (!user) {
+    if (!user || user.isActive === false || user.pendingRemoval) {
       throw new Error('Invalid credentials.');
     }
 

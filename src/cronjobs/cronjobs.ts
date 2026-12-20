@@ -7,6 +7,8 @@ import { JobSchedulerCron } from '../modules/jobs/cron/JobScheduler.cron';
 import { ManagedAthleteOutboxCron } from '../modules/profiles/agent/cron/ManagedAthleteOutbox.cron';
 import { ProfileViewMilestoneScheduler } from '../modules/notification/cron/ProfileViewMilestoneScheduler.cron';
 
+import { resumeRemovals } from '../modules/user/service/removal/AccountRemoval.service';
+
 export const cronJobs = async () => {
   EventSchedulerCron.init();
   ManagedAthleteOutboxCron.init();
@@ -32,6 +34,9 @@ export const cronJobs = async () => {
   JobSchedulerCron.init();
 
   ProfileViewMilestoneScheduler.init();
+  setInterval(() => {
+    void resumeRemovals().catch(() => console.error('[AccountRemoval] Could not resume pending requests'));
+  }, 60_000).unref();
 
   console.info('[CronJobs] All cron jobs initialized successfully');
 };

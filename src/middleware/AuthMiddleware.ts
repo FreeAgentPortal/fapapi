@@ -41,7 +41,7 @@ export class AuthMiddleware {
       const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as JwtPayload;
       //  logger.debug({ decoded }, '[AuthMiddleware] JWT decoded successfully.');
       req.user = await User.findById(decoded.userId).select('-password');
-      if (!req.user) {
+      if (!req.user || req.user.isActive === false || req.user.pendingRemoval) {
         // logger.debug({ decoded }, '[AuthMiddleware] User not found for JWT.');
         return res.status(401).json({ message: 'User not found.' });
       }

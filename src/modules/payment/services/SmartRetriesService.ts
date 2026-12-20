@@ -17,7 +17,7 @@ export default class SmartRetriesService {
   static dueFilter(now: Date): Record<string, any> {
     return {
       vaulted: true,
-      pendingCancellation: { $ne: true },
+      pendingRemoval: { $ne: true }, pendingCancellation: { $ne: true },
       plan: { $exists: true, $ne: null },
       $or: [
         { smartRetries: { $exists: false }, status: { $in: ['active', 'trialing'] }, needsUpdate: { $ne: true }, nextBillingDate: { $lte: now } },
@@ -31,7 +31,7 @@ export default class SmartRetriesService {
     await BillingAccount.updateMany({
       'smartRetries.status': 'retrying',
       'smartRetries.deadline': { $lt: now },
-      pendingCancellation: { $ne: true },
+      pendingRemoval: { $ne: true }, pendingCancellation: { $ne: true },
     }, {
       $set: { 'smartRetries.status': 'exhausted', status: 'suspended', needsUpdate: true },
       $unset: { 'smartRetries.nextAttemptAt': 1 },
@@ -49,17 +49,20 @@ export default class SmartRetriesService {
   }
 
   static assertPlanChangeAllowed(billing: BillingAccountType): void {
+    if (billing.pendingRemoval) throw new ErrorUtil('Account removal is pending.', 409);
     if (billing.smartRetries) throw new ErrorUtil('Resolve the outstanding subscription payment before changing plans or billing cycle', 409);
     // Guard against a scheduler claiming the account after this check.
-    billing.$where = { ...billing.$where, smartRetries: { $exists: false } };
+    billing.$where = { ...billing.$where, pendingRemoval: { $ne: true }, smartRetries: { $exists: false } };
   }
 
   static assertCardChangeAllowed(billing: BillingAccountType): void {
+    if (billing.pendingRemoval) throw new ErrorUtil('Account removal is pending.', 409);
     if (['processing', 'review'].includes(billing.smartRetries?.status ?? '')) {
       throw new ErrorUtil('Subscription payment is processing or awaiting reconciliation', 409);
     }
     billing.$where = {
       ...billing.$where,
+      pendingRemoval: { $ne: true },
       updatedAt: billing.updatedAt,
       ...(billing.smartRetries
         ? { 'smartRetries.attemptId': billing.smartRetries.attemptId, 'smartRetries.status': billing.smartRetries.status }
@@ -150,7 +153,7 @@ export default class SmartRetriesService {
 
     try {
       // Recheck cancellation after claiming, before crossing the processor boundary.
-      const permitted = await BillingAccount.exists({ ...attemptFilter, pendingCancellation: { $ne: true } });
+      const permitted = await BillingAccount.exists({ ...attemptFilter, pendingRemoval: { $ne: true }, pendingCancellation: { $ne: true } });
       if (!permitted) {
         await BillingAccount.updateOne(attemptFilter, {
           $set: { 'smartRetries.status': 'exhausted', 'smartRetries.attemptCount': previous?.attemptCount ?? 0 },

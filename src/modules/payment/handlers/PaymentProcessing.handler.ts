@@ -158,6 +158,7 @@ export default class PaymentProcessingHandler {
 
       const profiles = await BillingAccount.find({
         pendingCancellation: true,
+        pendingRemoval: { $ne: true },
         nextBillingDate: { $lte: currentDate },
         status: { $in: ['active', 'trialing', 'suspended'] },
         'smartRetries.status': { $nin: ['processing', 'review'] },
@@ -318,6 +319,7 @@ export default class PaymentProcessingHandler {
     amount?: number,
     options: BillingChargeOptions = {}
   ): Promise<{ success: boolean; message: string; receipt?: ReceiptType }> {
+    let chargeRegistered = false;
     const updateBillingDate = options.updateBillingDate ?? true;
     const failureMutationMode = options.failureMutationMode ?? 'standard';
     const description = options.description;
@@ -352,6 +354,14 @@ export default class PaymentProcessingHandler {
       if (!billingAccount) {
         logger.warn({ billingAccountId }, '[PaymentProcessingHandler] Billing account not found');
         throw new Error(`Billing account not found for profile ${billingAccountId}`);
+      }
+
+      // Only athlete accounts can enter the removal workflow. Renewals use their own atomic claim.
+      if (billingAccount.profileType === 'athlete') {
+        const claim = await BillingAccount.updateOne({ _id: billingAccountId, pendingRemoval: { $ne: true } },
+          { $inc: { chargesInFlight: 1 } }, { timestamps: false });
+        if (!claim.matchedCount) return { success: false, message: 'Billing account unavailable' };
+        chargeRegistered = true;
       }
 
       if (!billingAccount?.plan?._id || !billingAccount?.payor?._id) {
@@ -524,6 +534,10 @@ export default class PaymentProcessingHandler {
       }
 
       return { success: false, message: error.message };
+    } finally {
+      if (chargeRegistered) {
+        await BillingAccount.updateOne({ _id: billingAccountId }, { $inc: { chargesInFlight: -1 } }, { timestamps: false });
+      }
     }
   }
 

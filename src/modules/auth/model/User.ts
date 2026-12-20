@@ -24,6 +24,7 @@ export interface UserType extends mongoose.Document {
   role: string[];
   fullName: string;
   isActive: boolean;
+  pendingRemoval?: boolean;
   resetPasswordToken: string | undefined | null;
   resetPasswordExpire: Date | undefined | null;
   notificationSettings: Record<string, boolean>;
@@ -71,6 +72,7 @@ const UserSchema = new mongoose.Schema(
       minlength: 10,
       select: false,
     },
+    pendingRemoval: { type: Boolean, default: false },
     isActive: {
       type: Boolean,
       default: true, // soft delete

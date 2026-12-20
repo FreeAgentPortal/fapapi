@@ -44,6 +44,8 @@ export interface BillingAccountType extends mongoose.Document {
   smartRetries?: SmartRetriesState;
   needsUpdate?: boolean;
   pendingCancellation?: boolean;
+  pendingRemoval?: boolean;
+  chargesInFlight?: number;
   payor: UserType;
   plan: PlanType;
   entitlements?: PlanEntitlements;
@@ -212,6 +214,8 @@ const Schema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    pendingRemoval: Boolean,
+    chargesInFlight: Number,
     pendingCancellation: {
       type: Boolean,
       default: false,

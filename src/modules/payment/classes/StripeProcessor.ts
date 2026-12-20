@@ -323,6 +323,9 @@ class StripeProcessing extends PaymentProcessor {
    */
   async deleteVault(vaultId: string) {
     try {
+      // A prior attempt may have finished at Stripe before its local checkpoint was saved.
+      const existing = await this.stripe.customers.retrieve(vaultId);
+      if (existing.deleted) return { success: true, message: 'Customer already removed', data: { deletedCustomer: vaultId } };
       // Get all payment methods for the customer
       const paymentMethods = await this.stripe.paymentMethods.list({
         customer: vaultId,
@@ -334,7 +337,8 @@ class StripeProcessing extends PaymentProcessor {
       }
 
       // Optionally delete the customer entirely
-      await this.stripe.customers.del(vaultId);
+      const removed = await this.stripe.customers.del(vaultId);
+      if (!removed.deleted) throw new Error('Customer removal was not confirmed');
 
       return {
         success: true,

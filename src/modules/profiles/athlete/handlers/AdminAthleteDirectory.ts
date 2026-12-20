@@ -32,9 +32,12 @@ function directoryOptions(params: Record<string, unknown>) {
   // Support the previous directory's boolean filterOptions during rollout.
   const legacy = text('filterOptions').split('|');
   const status = text('status');
+  const espn = text('espn');
   const account = text('account');
   if (status === 'active' || legacy.includes('isActive;true')) filters.push({ isActive: true });
   if (status === 'inactive' || legacy.includes('isActive;false')) filters.push({ isActive: { $ne: true } });
+  if (espn === 'linked') filters.push({ espnid: /\S/ });
+  if (espn === 'unlinked') filters.push({ espnid: { $not: /\S/ } });
   if (account === 'test' || legacy.includes('isTestAccount;true')) filters.push({ isTestAccount: true });
   if (account === 'standard') filters.push({ isTestAccount: { $ne: true } });
   if (text('college')) filters.push({ college: literal(text('college')) });
