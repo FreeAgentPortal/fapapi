@@ -591,7 +591,7 @@ export class BillingHandler {
     }
 
     billing.vaulted = false;
-    billing.needsUpdate = this.requiresStoredPaymentMethod(billing);
+    billing.needsUpdate = !billing.pendingCancellation && this.requiresStoredPaymentMethod(billing);
 
     await SmartRetriesService.saveBillingChange(billing);
 
@@ -968,12 +968,26 @@ export class BillingHandler {
       throw new ErrorUtil('Not authorized to cancel this account', 403);
     }
 
-    billing.pendingCancellation = true;
-    await billing.save();
+    // Drop any queued change in the same write. The current plan and its end date
+    // must survive even if a downgrade was already scheduled for that renewal.
+    const cancelled = await BillingAccount.findOneAndUpdate(
+      { _id: billing._id, pendingRemoval: { $ne: true }, updatedAt: billing.updatedAt },
+      {
+        $set: {
+          pendingCancellation: true,
+          ...(!billing.vaulted && ['active', 'trialing'].includes(billing.status) ? { needsUpdate: false } : {}),
+        },
+        $unset: { scheduledPlanChange: 1 },
+      },
+      { new: true }
+    );
+    if (!cancelled) {
+      throw new ErrorUtil('Billing changed while cancelling. Refresh and try again.', 409);
+    }
 
     eventBus.publish('billing.cancellation.requested', {
-      billing: billing.toObject(),
-      userId: billing.payor,
+      billing: cancelled.toObject(),
+      userId: cancelled.payor,
     });
 
     return true;

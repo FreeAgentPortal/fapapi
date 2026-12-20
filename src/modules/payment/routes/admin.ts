@@ -19,6 +19,7 @@ router.use((req, res, next) => {
 router.use(AuthMiddleware.authorizeRoles(['finances.subscriptions']) as any);
 
 router.route('/subscription-revenue').get(service.getReport);
+router.route('/pending-cancellations').get(service.getPendingCancellations);
 router.route('/subscription-revenue/yearly').get(service.getYearlyReport);
 router.route('/subscription-revenue/yearly/scenario').post(service.getYearlyScenario);
 router.route('/unmatched-stripe-charges').get(service.getUnmatchedCharges);

@@ -368,7 +368,7 @@ function resolvePlanState(
   billing: ProjectionBillingAccount,
   at: Date
 ): { plan: ProjectionPlan; billingCycle: ProjectionBillingCycle } {
-  const scheduled = billing.scheduledPlanChange;
+  const scheduled = billing.pendingCancellation ? undefined : billing.scheduledPlanChange;
   const effectiveDate = parseDate(scheduled?.effectiveDate);
   if (scheduled?.plan && effectiveDate && effectiveDate.getTime() <= at.getTime()) {
     return {

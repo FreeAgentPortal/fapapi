@@ -5,6 +5,7 @@ import PaymentProcessorFactory from '../factory/PaymentProcessorFactory';
 import PlanSchema from '../../auth/model/PlanSchema';
 import PaymentProcessor from '../classes/PaymentProcess';
 import { eventBus } from '../../../lib/eventBus';
+import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import { applyBillingPlanSnapshot, calculateNextRenewalBillingDate, calculatePlanCycleAmount } from '../utils/billingPlanUtils';
 import logger from '../../../utils/logger';
 import type { ReceiptRevenueCategory } from '../utils/subscriptionRevenue';
@@ -153,13 +154,10 @@ export default class PaymentProcessingHandler {
 
   public static async getProfilesPendingCancellation(): Promise<BillingAccountType[]> {
     try {
-      const currentDate = new Date();
-      currentDate.setHours(23, 59, 59, 999); // End of today
-
       const profiles = await BillingAccount.find({
         pendingCancellation: true,
         pendingRemoval: { $ne: true },
-        nextBillingDate: { $lte: currentDate },
+        nextBillingDate: { $lte: new Date() },
         status: { $in: ['active', 'trialing', 'suspended'] },
         'smartRetries.status': { $nin: ['processing', 'review'] },
       })
@@ -180,6 +178,8 @@ export default class PaymentProcessingHandler {
       const now = new Date();
       const billings = await BillingAccount.find({
         'scheduledPlanChange.effectiveDate': { $lte: now },
+        pendingCancellation: { $ne: true },
+        pendingRemoval: { $ne: true },
         status: { $in: ['active', 'trialing'] },
         smartRetries: { $exists: false },
       });
@@ -188,7 +188,7 @@ export default class PaymentProcessingHandler {
 
       for (const billing of billings) {
         const scheduledPlanChange = billing.scheduledPlanChange;
-        if (!scheduledPlanChange?.plan) {
+        if (billing.pendingCancellation || !scheduledPlanChange?.plan) {
           continue;
         }
 
@@ -210,7 +210,13 @@ export default class PaymentProcessingHandler {
 
         SmartRetriesService.assertPlanChangeAllowed(billing);
         billing.$where = { ...billing.$where, updatedAt: billing.updatedAt };
-        await SmartRetriesService.saveBillingChange(billing);
+        try {
+          await SmartRetriesService.saveBillingChange(billing);
+        } catch (error) {
+          // A cancellation can win the guarded save. Continue with the other accounts.
+          if (error instanceof ErrorUtil && error.statusCode === 409) continue;
+          throw error;
+        }
         appliedCount++;
       }
 
@@ -246,7 +252,7 @@ export default class PaymentProcessingHandler {
       status: 'inactive',
       pendingCancellation: false,
       needsUpdate: false,
-      $unset: { smartRetries: 1 },
+      $unset: { smartRetries: 1, ...(billingAccount.scheduledPlanChange?.plan ? { scheduledPlanChange: 1 } : {}) },
     });
 
     console.info(`[PaymentProcessingHandler] Account ${billingAccount._id} cancelled successfully.`);

@@ -6,8 +6,22 @@ import { SubscriptionRevenueReportHandler } from '../handlers/SubscriptionRevenu
 import { UnmatchedStripeChargeHandler } from '../handlers/UnmatchedStripeCharge.handler';
 import { StripeReceiptRecoveryHandler } from '../handlers/StripeReceiptRecovery.handler';
 import { YearlySubscriptionRevenueHandler } from '../handlers/YearlySubscriptionRevenue.handler';
+import { getPendingCancellationAccounts } from './pendingCancellationAccounts';
 
 export default class SubscriptionRevenueReportService {
+  public getPendingCancellations = asyncHandler(async (req: Request & AuthenticatedRequest, res: Response): Promise<Response> => {
+    try {
+      const accounts = await getPendingCancellationAccounts();
+      return res.status(200).set('Cache-Control', 'private, no-store').json({
+        message: 'Pending cancellations retrieved',
+        success: true,
+        payload: accounts,
+      });
+    } catch (err: any) {
+      return error(err, req, res);
+    }
+  });
+
   public getReport = asyncHandler(async (req: Request & AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
       const report = await new SubscriptionRevenueReportHandler().generateReport();

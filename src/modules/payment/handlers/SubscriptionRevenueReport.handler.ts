@@ -209,7 +209,7 @@ export class SubscriptionRevenueReportHandler {
   }
 
   private getScheduledBillingAmount(billing: ProjectionBillingAccount, billingDate: Date): { amount: number; cycle: BillingCycle } {
-    const scheduledChange = billing.scheduledPlanChange;
+    const scheduledChange = billing.pendingCancellation ? undefined : billing.scheduledPlanChange;
     const useScheduledChange =
       scheduledChange?.plan &&
       scheduledChange.effectiveDate &&
