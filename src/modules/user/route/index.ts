@@ -2,6 +2,8 @@ import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { UserService } from '../service/User.service';
 
+import { accountRemoval, guardLoginDeletion } from '../handler/AccountRemoval.handler';
+
 const router = express.Router();
 
 const service = new UserService();
@@ -20,6 +22,7 @@ router.route('/').post(service.create).get(service.getResources);
 router.route('/:id/reset-password').post(service.updatePassword);
 
 // fine tuned only, developers and people with special permissions should access this resource
-router.route('/:id').delete(AuthMiddleware.authorizeRoles(['users.delete', 'developer']) as any, service.removeResource);
+router.route('/:id/removal/:athlete').get(accountRemoval).post(accountRemoval);
+router.route('/:id').delete(AuthMiddleware.authorizeRoles(['users.delete', 'developer']) as any, guardLoginDeletion, service.removeResource);
 // authenticated routes
 export default router;

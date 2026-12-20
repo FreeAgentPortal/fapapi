@@ -1,4 +1,4 @@
-import { isObjectIdOrHexString } from 'mongoose';
+import { isObjectIdOrHexString, type ClientSession } from 'mongoose';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import BillingAccount from '../model/BillingAccount';
 import BillingCreditEntry from '../model/BillingCreditEntry';
@@ -38,54 +38,53 @@ export class BillingCreditLedger {
     if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) {
       throw new ErrorUtil('Enter a reason of up to 500 characters.', 400);
     }
-    return this.commit(id, {
+    const change: Adjustment = {
       kind: 'adjustment', newBalanceCents, expectedBalanceCents, reason: reason.trim(),
       actorId: String(actor._id),
       actorName: actor.fullName?.trim() || [actor.firstName, actor.lastName].filter(Boolean).join(' ') || String(actor._id),
-    });
+    };
+    return BillingAccount.db.transaction(session => this.applyChange(id, change, session));
   }
 
-  static async settleRenewal(id: string, renewal: Omit<Renewal, 'kind'>) {
+  static async settleRenewal(id: string, renewal: Omit<Renewal, 'kind'>, session: ClientSession) {
     if (!validBalance(renewal.creditsCents) || !renewal.creditsCents || !renewal.receiptId) {
       throw new Error('Credit settlement requires a positive amount and a receipt.');
     }
-    return this.commit(id, { ...renewal, kind: 'renewal' });
+    return this.applyChange(id, { ...renewal, kind: 'renewal' }, session);
   }
 
-  private static async commit(id: string, change: Adjustment | Renewal) {
-    // Only database operations belong here. The driver may retry this transaction.
-    return BillingAccount.db.transaction(async session => {
-      const account = await BillingAccount.findById(id).select('credits smartRetries.creditsCents').session(session).lean();
-      if (!account) throw new ErrorUtil('Billing account not found.', 404);
-      const beforeCents = Math.round((account.credits ?? 0) * 100);
-      const manual = change.kind === 'adjustment';
-      const afterCents = manual ? change.newBalanceCents : beforeCents - change.creditsCents;
-      if (!validBalance(beforeCents) || !validBalance(afterCents) || (manual && change.expectedBalanceCents !== beforeCents)) {
-        throw new ErrorUtil('The credit balance changed. Refresh billing details and try again.', 409);
-      }
-      if (manual && afterCents < (account.smartRetries?.creditsCents ?? 0)) {
-        throw new ErrorUtil('These credits are reserved for an outstanding payment.', 409);
-      }
-      const filter = manual ? { _id: id } : {
-        _id: id, 'smartRetries.attemptId': change.attemptId, 'smartRetries.status': 'processing',
-        'smartRetries.creditsCents': change.creditsCents,
-      };
-      const balance = { credits: afterCents / 100 };
-      const update = manual ? { $set: balance } : {
-        $set: { ...balance, nextBillingDate: change.nextBillingDate, status: 'active', needsUpdate: false },
-        $unset: { smartRetries: 1 },
-      };
-      const result = await BillingAccount.updateOne(filter, update, { session, runValidators: true });
-      if (!result.matchedCount) throw new ErrorUtil('The billing account changed during settlement.', 409);
-      const [entry] = await BillingCreditEntry.create([{
-        billingAccountId: id, kind: change.kind, beforeCents, changeCents: afterCents - beforeCents, afterCents,
-        actorId: manual ? change.actorId : undefined,
-        actorName: manual ? change.actorName : 'Automatic billing',
-        reason: manual ? change.reason : 'Applied to subscription renewal',
-        receiptId: manual ? undefined : change.receiptId,
-      }], { session });
-      return entry;
-    });
+  private static async applyChange(id: string, change: Adjustment | Renewal, session: ClientSession) {
+    if (!session.inTransaction()) throw new Error('Credit changes require a transaction.');
+    const account = await BillingAccount.findById(id).select('credits smartRetries.creditsCents').session(session).lean();
+    if (!account) throw new ErrorUtil('Billing account not found.', 404);
+    const beforeCents = Math.round((account.credits ?? 0) * 100);
+    const manual = change.kind === 'adjustment';
+    const afterCents = manual ? change.newBalanceCents : beforeCents - change.creditsCents;
+    if (!validBalance(beforeCents) || !validBalance(afterCents) || (manual && change.expectedBalanceCents !== beforeCents)) {
+      throw new ErrorUtil('The credit balance changed. Refresh billing details and try again.', 409);
+    }
+    if (manual && afterCents < (account.smartRetries?.creditsCents ?? 0)) {
+      throw new ErrorUtil('These credits are reserved for an outstanding payment.', 409);
+    }
+    const filter = manual ? { _id: id } : {
+      _id: id, 'smartRetries.attemptId': change.attemptId, 'smartRetries.status': 'processing',
+      'smartRetries.creditsCents': change.creditsCents,
+    };
+    const balance = { credits: afterCents / 100 };
+    const update = manual ? { $set: balance } : {
+      $set: { ...balance, nextBillingDate: change.nextBillingDate, status: 'active', needsUpdate: false },
+      $unset: { smartRetries: 1 },
+    };
+    const result = await BillingAccount.updateOne(filter, update, { session, runValidators: true });
+    if (!result.matchedCount) throw new ErrorUtil('The billing account changed during settlement.', 409);
+    const [entry] = await BillingCreditEntry.create([{
+      billingAccountId: id, kind: change.kind, beforeCents, changeCents: afterCents - beforeCents, afterCents,
+      actorId: manual ? change.actorId : undefined,
+      actorName: manual ? change.actorName : 'Automatic billing',
+      reason: manual ? change.reason : 'Applied to subscription renewal',
+      receiptId: manual ? undefined : change.receiptId,
+    }], { session });
+    return entry;
   }
 
   static async history(id: string, page: number) {

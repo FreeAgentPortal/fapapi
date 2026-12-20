@@ -29,7 +29,7 @@ export class ConversationHandler {
     logger.debug({ teamId }, 'startConversation: team found');
 
     const athlete = await AthleteModel.findById(athleteId);
-    if (!athlete) {
+    if (!athlete || athlete.isActive === false) {
       logger.debug({ athleteId }, 'startConversation: athlete not found');
       throw new ErrorUtil('Athlete profile not found', 404);
     }
@@ -114,8 +114,9 @@ export class ConversationHandler {
     }
     logger.debug({ conversationId }, 'sendMessage: conversation found');
 
-    if (['hidden', 'deleted'].includes(conversation.status)) throw new ErrorUtil('Conversation unavailable.', 403);
+    if (['hidden', 'deleted', 'archived'].includes(conversation.status)) throw new ErrorUtil('Conversation unavailable.', 403);
     const athlete = conversation.participants.athlete ? await AthleteModel.findById(conversation.participants.athlete).lean() : null;
+    if (conversation.participants.athlete && (!athlete || athlete.isActive === false)) throw new ErrorUtil('Conversation unavailable.', 403);
     const athleteHasActiveAgent = !!athlete?.agent?.profile && athlete?.agent?.status === 'active';
     logger.debug({ athleteId: conversation.participants.athlete, athleteHasActiveAgent }, 'sendMessage: athlete agent status resolved');
 
@@ -178,7 +179,7 @@ export class ConversationHandler {
       conversations = await ConversationModel.find({
         'participants.team': profileId,
         // Exclude deleted conversations, and hidden conversations
-        $and: [{ status: { $ne: 'deleted' } }, { status: { $ne: 'hidden' } }],
+        status: { $nin: ['hidden', 'deleted', 'archived'] },
       })
         .populate('participants.athlete', 'fullName profileImageUrl')
         .populate('participants.agent', 'displayName agencyName email contactNumber')
@@ -188,7 +189,7 @@ export class ConversationHandler {
       logger.debug({ profileId }, 'getConversationsForUser: querying as agent');
       conversations = await ConversationModel.find({
         $or: [{ 'participants.agent': profileId }, { 'participants.agents': profileId }],
-        $and: [{ status: { $ne: 'deleted' } }, { status: { $ne: 'hidden' } }],
+        status: { $nin: ['hidden', 'deleted', 'archived'] },
       })
         .populate('participants.team', 'name logos')
         .populate('participants.athlete', 'fullName profileImageUrl agent')
@@ -200,7 +201,7 @@ export class ConversationHandler {
       conversations = await ConversationModel.find({
         'participants.athlete': profileId,
         $or: [{ 'participants.agent': { $exists: false } }, { 'participants.team': { $exists: false } }],
-        $and: [{ status: { $ne: 'deleted' } }, { status: { $ne: 'hidden' } }],
+        status: { $nin: ['hidden', 'deleted', 'archived'] },
       })
         .populate('participants.team', 'name logos')
         .populate('participants.agent', 'displayName agencyName avatarUrl')
@@ -244,7 +245,7 @@ export class ConversationHandler {
     return await ConversationModel.countDocuments({
       _id: { $in: unreadConversationIds },
       ...participantQuery,
-      status: { $nin: ['deleted', 'hidden'] },
+      status: { $nin: ['deleted', 'hidden', 'archived'] },
     });
   }
 
@@ -267,7 +268,7 @@ export class ConversationHandler {
       .populate('participants.agent', 'displayName agencyName email contactNumber')
       .populate('participants.agents', 'displayName agencyName avatarUrl')
       .lean();
-    if (!conversation || ['hidden', 'deleted'].includes(conversation.status)) {
+    if (!conversation || ['hidden', 'deleted', 'archived'].includes(conversation.status)) {
       logger.debug({ conversationId }, 'getConversation: conversation not found');
       throw new ErrorUtil('Conversation not found', 404);
     }

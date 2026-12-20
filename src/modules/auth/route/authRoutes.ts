@@ -1,3 +1,4 @@
+import { guardLoginDeletion } from '../../user/handler/AccountRemoval.handler';
 import express from 'express';
 import AuthService from '../service/AuthService';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
@@ -52,6 +53,6 @@ router.route('/users').post(adminAuthService.create).get(adminAuthService.getRes
 router.route('/users/:id/reset-password').post(adminAuthService.updatePassword);
 
 // Fine-tuned access - only developers and users with special permissions can delete
-router.route('/users/:id').delete(AuthMiddleware.authorizeRoles(['users.delete', 'developer']) as any, adminAuthService.removeResource);
+router.route('/users/:id').delete(AuthMiddleware.authorizeRoles(['users.delete', 'developer']) as any, guardLoginDeletion, adminAuthService.removeResource);
 
 export default router;

@@ -61,7 +61,7 @@ describe('SmartRetries collection and recovery', () => {
     receipt = jest.fn().mockResolvedValue({ _id: 'receipt' });
     jest.spyOn(BillingAccount.db, 'transaction').mockImplementation((async (work: any) => {
       const before = structuredClone(account);
-      try { return await work({}); } catch (err) { account = before; throw err; }
+      try { return await work({ inTransaction: () => true }); } catch (err) { account = before; throw err; }
     }) as any);
     jest.spyOn(BillingAccount, 'findById').mockImplementation((() => ({
       select() { return this; }, session() { return this; }, lean: async () => structuredClone(account),
@@ -134,6 +134,8 @@ describe('SmartRetries collection and recovery', () => {
 
   it('settles credit-covered payments without submitting a processor charge', async () => {
     account.credits = 12;
+    const afterCommit = jest.fn();
+    receipt.mockResolvedValueOnce({ _id: 'receipt', afterCommit });
     await collect(0);
     expect(charge).not.toHaveBeenCalled();
     expect(account.credits).toBe(2);
@@ -141,7 +143,56 @@ describe('SmartRetries collection and recovery', () => {
     expect(receipt.mock.calls[0][1].data.covered_by_credits).toBe(true);
     expect(BillingCreditEntry.create).toHaveBeenCalledWith([expect.objectContaining({
       actorName: 'Automatic billing', beforeCents: 1200, changeCents: -1000, afterCents: 200,
+    })], { session: receipt.mock.calls[0][4] });
+    expect(receipt.mock.calls[0][4]).toBeDefined();
+    expect(afterCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('deducts 12 monthly athlete renewals in cents and charges only the remainder in month 13', async () => {
+    account.profileType = 'athlete';
+    account.plan.price = 24.99;
+    account.credits = 300.05999999999995;
+    account.nextBillingDate = new Date('2026-01-01T00:00:00Z');
+    const renew = (month: number) => SmartRetriesService.collect(
+      'billing', processor, receipt, new Date(Date.UTC(2026, month, 2, 16))
+    );
+    for (let month = 0; month < 12; month++) {
+      expect((await renew(month)).success).toBe(true);
+      expect((await renew(month)).skipped).toBe(true);
+      expect(account.credits).toBe((30006 - (month + 1) * 2499) / 100);
+    }
+    expect(charge).not.toHaveBeenCalled();
+    expect(BillingCreditEntry.create).toHaveBeenCalledTimes(12);
+    charge.mockResolvedValue(succeeded);
+    expect((await renew(12)).success).toBe(true);
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(charge.mock.calls[0][0].amount).toBe(24.81);
+    expect(account.credits).toBe(0);
+  });
+
+  it('uses the final month of a legacy annual credit despite fractional-cent drift', async () => {
+    account.plan.price = 24.99;
+    account.credits = 24.989999999999963;
+    expect((await collect(0)).success).toBe(true);
+    expect(account.credits).toBe(0);
+    expect(charge).not.toHaveBeenCalled();
+    expect(BillingCreditEntry.create).toHaveBeenCalledWith([expect.objectContaining({
+      beforeCents: 2499, changeCents: -2499, afterCents: 0,
     })], expect.anything());
+  });
+
+  it('withholds a credit-only success notification when the ledger write rolls back', async () => {
+    account.credits = 12;
+    const afterCommit = jest.fn();
+    receipt.mockResolvedValueOnce({ _id: 'receipt', afterCommit });
+    (BillingCreditEntry.create as jest.Mock).mockRejectedValueOnce(new Error('Ledger unavailable'));
+    expect((await collect(0)).success).toBe(false);
+    expect(afterCommit).not.toHaveBeenCalled();
+    expect(account.credits).toBe(12);
+    expect(account.nextBillingDate.toISOString()).toBe('2026-10-01T00:00:00.000Z');
+    expect(account.smartRetries.status).toBe('review');
+    expect((await collect(1)).skipped).toBe(true);
+    expect(charge).not.toHaveBeenCalled();
   });
 
   it('rolls back credit settlement and holds the attempt for review if the ledger fails', async () => {
@@ -152,6 +203,7 @@ describe('SmartRetries collection and recovery', () => {
     expect(account.smartRetries.status).toBe('review');
     expect((await collect(1)).skipped).toBe(true);
     expect(charge).toHaveBeenCalledTimes(1);
+    expect(receipt.mock.calls[0][4]).toBeUndefined();
   });
 
   it('supports legacy accounts without a stored credits field', async () => {

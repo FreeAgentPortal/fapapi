@@ -30,6 +30,9 @@ export class UserHandler extends CRUDHandler<UserType> {
     }
 
     // Update the fields
+    if (user.pendingRemoval) throw new ErrorUtil('Account removal is pending.', 409);
+    delete data.pendingRemoval;
+    user.$where = { pendingRemoval: { $ne: true } };
     Object.assign(user, data);
 
     // Save the document (this triggers pre-save hooks)

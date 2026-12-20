@@ -8,7 +8,7 @@ export default class BillingCRUDHandler extends CRUDHandler<BillingAccountType> 
   }
 
   private rejectCreditWrites(data: Record<string, unknown>) {
-    if (Object.keys(data).some(key => /^(credits|smartRetries)(\.|$)/.test(key))) {
+    if (Object.keys(data).some(key => /^(credits|smartRetries|pendingRemoval|chargesInFlight)(\.|$)/.test(key))) {
       throw new ErrorUtil('Use Manage credits to record a credit adjustment with a reason.', 400);
     }
   }
@@ -19,6 +19,7 @@ export default class BillingCRUDHandler extends CRUDHandler<BillingAccountType> 
 
   protected async beforeUpdate(_id: string, data: Record<string, unknown>) {
     this.rejectCreditWrites(data);
+    if (await BillingAccount.exists({ _id, pendingRemoval: true })) throw new ErrorUtil('Account removal is pending.', 409);
   }
 
   public async fetchAll(options: PaginationOptions): Promise<{ entries: BillingAccountType[]; metadata: any[] }[]> {

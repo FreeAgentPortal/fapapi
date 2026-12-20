@@ -10,7 +10,7 @@ const request = { expectedBalanceCents: 30006, newBalanceCents: 31256, reason: '
 const adjust = (input: object) => BillingCreditLedger.adjust(id, actor, input);
 
 describe('billing credit ledger', () => {
-  const session = {};
+  const session = { inTransaction: () => true };
   let account: { credits: number; smartRetries?: { creditsCents: number } };
   beforeEach(() => {
     account = { credits: 300.05999999999995 };

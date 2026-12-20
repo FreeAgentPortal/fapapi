@@ -22,14 +22,16 @@ export class AdminProfileHandler extends CRUDHandler<AdminType> {
     try {
       // Find the user by id and update the profileRefs
       const user = await mongoose.model('User').findById(doc.user);
-      if (!user) {
+      if (!user || user.pendingRemoval) {
         // Delete the admin profile since user wasn't found
         await this.Schema.findByIdAndDelete(doc._id);
         throw new ErrorUtil('User not found', 404);
       }
 
       // Update the profileRefs map with new admin profile
+      user.$where = { pendingRemoval: { $ne: true } };
       user.profileRefs.admin = doc._id;
+      user.markModified('profileRefs');
 
       try {
         await user.save();
@@ -143,6 +145,7 @@ export class AdminProfileHandler extends CRUDHandler<AdminType> {
       const user = await mongoose.model('User').findById(doc.user);
       if (user) {
         user.profileRefs.admin = undefined; // Remove admin profile reference
+        user.markModified('profileRefs');
         await user.save();
       }
     }

@@ -9,7 +9,6 @@ import viewRoutes from './view';
 const router = express.Router();
 
 const service = new AthleteService();
-const adminDirectory = new AthleteService({ includeTestAccounts: true });
 const profileService = new ProfileService();
 
 router.use('/profile', profileRoutes);
@@ -32,7 +31,7 @@ router.get(
   '/manage',
   AuthMiddleware.protect,
   AuthMiddleware.authorizeRoles(['admin', 'developer', 'athletes.read', 'support', 'moderator', '*']) as any,
-  adminDirectory.getResources
+  service.getAdminDirectory
 );
 router.route('/:id').get(service.getResource);
 

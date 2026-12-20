@@ -4,7 +4,16 @@ import { ProfilePresence } from './presence';
 import { PRESENCE_ROOM, ProfileServer } from './types';
 const colors = require('colors');
 
+let server: ProfileServer | undefined;
+
+export function disconnectAccount(userId: string) {
+  server?.sockets.sockets.forEach(socket => {
+    if (socket.data.account?.userId === userId) socket.disconnect(true);
+  });
+}
+
 export default (io: ProfileServer) => {
+  server = io;
   const presence = new ProfilePresence(io);
   io.use(authenticateSocket);
   io.on('connection', (socket) => {

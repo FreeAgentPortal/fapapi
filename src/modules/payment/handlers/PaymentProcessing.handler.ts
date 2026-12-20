@@ -1,4 +1,5 @@
 import BillingAccount, { BillingAccountType } from '../../auth/model/BillingAccount';
+import type { ClientSession } from 'mongoose';
 import Receipt, { ReceiptType } from '../models/Receipt';
 import PaymentProcessorFactory from '../factory/PaymentProcessorFactory';
 import PlanSchema from '../../auth/model/PlanSchema';
@@ -157,6 +158,7 @@ export default class PaymentProcessingHandler {
 
       const profiles = await BillingAccount.find({
         pendingCancellation: true,
+        pendingRemoval: { $ne: true },
         nextBillingDate: { $lte: currentDate },
         status: { $in: ['active', 'trialing', 'suspended'] },
         'smartRetries.status': { $nin: ['processing', 'review'] },
@@ -256,10 +258,14 @@ export default class PaymentProcessingHandler {
   }
 
   private static collectRenewal(billingId: string, processor: PaymentProcessor) {
-    return SmartRetriesService.collect(billingId, processor, async (billing, paymentResult, amount, plan) => {
-      return paymentResult.success
-        ? this.createSuccessReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription')
-        : this.createFailureReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription');
+    return SmartRetriesService.collect(billingId, processor, async (billing, paymentResult, amount, plan, session) => {
+      if (!paymentResult.success) {
+        return this.createFailureReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription');
+      }
+      const receipt = await this.createSuccessReceipt(
+        billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription', session
+      );
+      return session ? { _id: receipt._id, afterCommit: () => this.publishSuccessReceipt(receipt) } : receipt;
     });
   }
 
@@ -313,6 +319,7 @@ export default class PaymentProcessingHandler {
     amount?: number,
     options: BillingChargeOptions = {}
   ): Promise<{ success: boolean; message: string; receipt?: ReceiptType }> {
+    let chargeRegistered = false;
     const updateBillingDate = options.updateBillingDate ?? true;
     const failureMutationMode = options.failureMutationMode ?? 'standard';
     const description = options.description;
@@ -347,6 +354,14 @@ export default class PaymentProcessingHandler {
       if (!billingAccount) {
         logger.warn({ billingAccountId }, '[PaymentProcessingHandler] Billing account not found');
         throw new Error(`Billing account not found for profile ${billingAccountId}`);
+      }
+
+      // Only athlete accounts can enter the removal workflow. Renewals use their own atomic claim.
+      if (billingAccount.profileType === 'athlete') {
+        const claim = await BillingAccount.updateOne({ _id: billingAccountId, pendingRemoval: { $ne: true } },
+          { $inc: { chargesInFlight: 1 } }, { timestamps: false });
+        if (!claim.matchedCount) return { success: false, message: 'Billing account unavailable' };
+        chargeRegistered = true;
       }
 
       if (!billingAccount?.plan?._id || !billingAccount?.payor?._id) {
@@ -519,6 +534,10 @@ export default class PaymentProcessingHandler {
       }
 
       return { success: false, message: error.message };
+    } finally {
+      if (chargeRegistered) {
+        await BillingAccount.updateOne({ _id: billingAccountId }, { $inc: { chargesInFlight: -1 } }, { timestamps: false });
+      }
     }
   }
 
@@ -528,7 +547,8 @@ export default class PaymentProcessingHandler {
     amount: number,
     plan: any,
     description: string | undefined,
-    revenueCategory: ReceiptRevenueCategory
+    revenueCategory: ReceiptRevenueCategory,
+    session?: ClientSession
   ): Promise<ReceiptType> {
     const receipt = new Receipt({
       transactionId: `TXN_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
@@ -561,16 +581,19 @@ export default class PaymentProcessingHandler {
       transactionDate: new Date(),
     });
 
-    await receipt.save();
-    console.info(`[PaymentProcessingHandler] Success receipt created: ${receipt.transactionId}`);
+    await receipt.save({ session });
+    if (!session) this.publishSuccessReceipt(receipt);
+    return receipt;
+  }
 
-    // Emit payment success event for notifications
-    eventBus.publish('billing.payment.success', {
+  private static publishSuccessReceipt(receipt: ReceiptType) {
+    console.info(`[PaymentProcessingHandler] Success receipt created: ${receipt.transactionId}`);
+    void eventBus.publish('billing.payment.success', {
       receiptId: receipt._id,
       receipt: receipt.toObject(),
+    }).catch(error => {
+      logger.error({ receiptId: receipt._id, error: error.message }, '[PaymentProcessingHandler] Success notification failed');
     });
-
-    return receipt;
   }
 
   private static async createFailureReceipt(

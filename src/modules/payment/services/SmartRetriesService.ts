@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import type { ClientSession } from 'mongoose';
 import BillingAccount, { BillingAccountType, SmartRetriesState } from '../../auth/model/BillingAccount';
 import { BillingCreditLedger } from '../../auth/service/BillingCreditLedger';
 import { RoleRegistry } from '../../auth/utils/RoleRegistry';
@@ -8,13 +9,15 @@ import { nextDailyBillingRun, nextRetry, retryDate, retryDeadline } from '../uti
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import logger from '../../../utils/logger';
 
-type WriteReceipt = (billing: BillingAccountType, result: PaymentChargeResult, amount: number, plan: any) => Promise<{ _id: unknown }>;
+type WriteReceipt = (
+  billing: BillingAccountType, result: PaymentChargeResult, amount: number, plan: any, session?: ClientSession
+) => Promise<{ _id: unknown; afterCommit?: () => void }>;
 
 export default class SmartRetriesService {
   static dueFilter(now: Date): Record<string, any> {
     return {
       vaulted: true,
-      pendingCancellation: { $ne: true },
+      pendingRemoval: { $ne: true }, pendingCancellation: { $ne: true },
       plan: { $exists: true, $ne: null },
       $or: [
         { smartRetries: { $exists: false }, status: { $in: ['active', 'trialing'] }, needsUpdate: { $ne: true }, nextBillingDate: { $lte: now } },
@@ -28,7 +31,7 @@ export default class SmartRetriesService {
     await BillingAccount.updateMany({
       'smartRetries.status': 'retrying',
       'smartRetries.deadline': { $lt: now },
-      pendingCancellation: { $ne: true },
+      pendingRemoval: { $ne: true }, pendingCancellation: { $ne: true },
     }, {
       $set: { 'smartRetries.status': 'exhausted', status: 'suspended', needsUpdate: true },
       $unset: { 'smartRetries.nextAttemptAt': 1 },
@@ -46,17 +49,20 @@ export default class SmartRetriesService {
   }
 
   static assertPlanChangeAllowed(billing: BillingAccountType): void {
+    if (billing.pendingRemoval) throw new ErrorUtil('Account removal is pending.', 409);
     if (billing.smartRetries) throw new ErrorUtil('Resolve the outstanding subscription payment before changing plans or billing cycle', 409);
     // Guard against a scheduler claiming the account after this check.
-    billing.$where = { ...billing.$where, smartRetries: { $exists: false } };
+    billing.$where = { ...billing.$where, pendingRemoval: { $ne: true }, smartRetries: { $exists: false } };
   }
 
   static assertCardChangeAllowed(billing: BillingAccountType): void {
+    if (billing.pendingRemoval) throw new ErrorUtil('Account removal is pending.', 409);
     if (['processing', 'review'].includes(billing.smartRetries?.status ?? '')) {
       throw new ErrorUtil('Subscription payment is processing or awaiting reconciliation', 409);
     }
     billing.$where = {
       ...billing.$where,
+      pendingRemoval: { $ne: true },
       updatedAt: billing.updatedAt,
       ...(billing.smartRetries
         ? { 'smartRetries.attemptId': billing.smartRetries.attemptId, 'smartRetries.status': billing.smartRetries.status }
@@ -147,7 +153,7 @@ export default class SmartRetriesService {
 
     try {
       // Recheck cancellation after claiming, before crossing the processor boundary.
-      const permitted = await BillingAccount.exists({ ...attemptFilter, pendingCancellation: { $ne: true } });
+      const permitted = await BillingAccount.exists({ ...attemptFilter, pendingRemoval: { $ne: true }, pendingCancellation: { $ne: true } });
       if (!permitted) {
         await BillingAccount.updateOne(attemptFilter, {
           $set: { 'smartRetries.status': 'exhausted', 'smartRetries.attemptCount': previous?.attemptCount ?? 0 },
@@ -176,7 +182,11 @@ export default class SmartRetriesService {
       if (!result || result.outcome === 'unknown' || (result.success && !succeeded)) {
         throw new Error('Processor outcome requires reconciliation');
       }
-      const receipt = await writeReceipt(billing, result, amountCents / 100, state.planSnapshot);
+      const saveReceipt = (session?: ClientSession) => writeReceipt(billing, result, amountCents / 100, state.planSnapshot, session);
+      // A processor charge needs a record even if local settlement fails. For credit-only
+      // renewals there is no external payment, so a receipt must commit with the debit.
+      const creditOnly = succeeded && amountCents === 0 && creditsCents > 0;
+      const receipt = creditOnly ? null : await saveReceipt();
 
       if (succeeded) {
         const policy = RoleRegistry[billing.profileType]?.subscriptionStart ?? {
@@ -185,9 +195,14 @@ export default class SmartRetriesService {
         };
         const nextBillingDate = calculateNextRenewalBillingDate(policy, state.isYearly, state.dueDate, now);
         if (creditsCents > 0) {
-          await BillingCreditLedger.settleRenewal(billingId, {
-            creditsCents, nextBillingDate, attemptId: state.attemptId, receiptId: String(receipt._id ?? ''),
+          const settledReceipt = await BillingAccount.db.transaction(async session => {
+            const saved = receipt ?? await saveReceipt(session);
+            await BillingCreditLedger.settleRenewal(billingId, {
+              creditsCents, nextBillingDate, attemptId: state.attemptId, receiptId: String(saved._id ?? ''),
+            }, session);
+            return saved;
           });
+          settledReceipt.afterCommit?.();
         } else {
           const settled = await BillingAccount.updateOne(attemptFilter, {
             $set: { nextBillingDate, status: 'active', needsUpdate: false },
