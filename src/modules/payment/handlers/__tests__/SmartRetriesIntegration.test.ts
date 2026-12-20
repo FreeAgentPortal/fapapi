@@ -50,6 +50,29 @@ describe('SmartRetries payment integration', () => {
     else expect(BillingAccount.findByIdAndUpdate).not.toHaveBeenCalled();
   });
 
+  it('saves fully covered receipts in the debit session and publishes only after commit', async () => {
+    billing._id = '507f1f77bcf86cd799439011';
+    billing.payor._id = '507f1f77bcf86cd799439012';
+    billing.plan._id = '507f1f77bcf86cd799439013';
+    const session = { inTransaction: () => true };
+    const save = jest.spyOn(Receipt.prototype, 'save').mockImplementation(async function (this: any) { return this; } as any);
+    jest.spyOn(SmartRetriesService, 'collect').mockImplementationOnce(async (_id, _processor, writeReceipt) => {
+      const saved = await writeReceipt(billing, {
+        success: true, status: 'succeeded', outcome: 'succeeded', transactionId: 'CREDIT_attempt',
+        data: { covered_by_credits: true, credits_applied_cents: 1000 },
+      }, 0, billing.plan, session as any);
+      expect(save).toHaveBeenCalledWith({ session });
+      expect(eventBus.publish).not.toHaveBeenCalled();
+      saved.afterCommit?.();
+      expect(eventBus.publish).toHaveBeenCalledWith('billing.payment.success', expect.objectContaining({
+        receiptId: saved._id, receipt: expect.objectContaining({ amount: 0, status: 'succeeded' }),
+      }));
+      return { success: true, message: 'Settled' };
+    });
+    await PaymentProcessingHandler.processPaymentForProfile(billing._id);
+    expect(eventBus.publish).toHaveBeenCalledTimes(1);
+  });
+
   it('creates a receipt with the decline code and publishes a failure event for each attempt', async () => {
     billing._id = '507f1f77bcf86cd799439011';
     billing.payor._id = '507f1f77bcf86cd799439012';

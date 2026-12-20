@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import type { ClientSession } from 'mongoose';
 import BillingAccount, { BillingAccountType, SmartRetriesState } from '../../auth/model/BillingAccount';
 import { BillingCreditLedger } from '../../auth/service/BillingCreditLedger';
 import { RoleRegistry } from '../../auth/utils/RoleRegistry';
@@ -8,7 +9,9 @@ import { nextDailyBillingRun, nextRetry, retryDate, retryDeadline } from '../uti
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import logger from '../../../utils/logger';
 
-type WriteReceipt = (billing: BillingAccountType, result: PaymentChargeResult, amount: number, plan: any) => Promise<{ _id: unknown }>;
+type WriteReceipt = (
+  billing: BillingAccountType, result: PaymentChargeResult, amount: number, plan: any, session?: ClientSession
+) => Promise<{ _id: unknown; afterCommit?: () => void }>;
 
 export default class SmartRetriesService {
   static dueFilter(now: Date): Record<string, any> {
@@ -176,7 +179,11 @@ export default class SmartRetriesService {
       if (!result || result.outcome === 'unknown' || (result.success && !succeeded)) {
         throw new Error('Processor outcome requires reconciliation');
       }
-      const receipt = await writeReceipt(billing, result, amountCents / 100, state.planSnapshot);
+      const saveReceipt = (session?: ClientSession) => writeReceipt(billing, result, amountCents / 100, state.planSnapshot, session);
+      // A processor charge needs a record even if local settlement fails. For credit-only
+      // renewals there is no external payment, so a receipt must commit with the debit.
+      const creditOnly = succeeded && amountCents === 0 && creditsCents > 0;
+      const receipt = creditOnly ? null : await saveReceipt();
 
       if (succeeded) {
         const policy = RoleRegistry[billing.profileType]?.subscriptionStart ?? {
@@ -185,9 +192,14 @@ export default class SmartRetriesService {
         };
         const nextBillingDate = calculateNextRenewalBillingDate(policy, state.isYearly, state.dueDate, now);
         if (creditsCents > 0) {
-          await BillingCreditLedger.settleRenewal(billingId, {
-            creditsCents, nextBillingDate, attemptId: state.attemptId, receiptId: String(receipt._id ?? ''),
+          const settledReceipt = await BillingAccount.db.transaction(async session => {
+            const saved = receipt ?? await saveReceipt(session);
+            await BillingCreditLedger.settleRenewal(billingId, {
+              creditsCents, nextBillingDate, attemptId: state.attemptId, receiptId: String(saved._id ?? ''),
+            }, session);
+            return saved;
           });
+          settledReceipt.afterCommit?.();
         } else {
           const settled = await BillingAccount.updateOne(attemptFilter, {
             $set: { nextBillingDate, status: 'active', needsUpdate: false },

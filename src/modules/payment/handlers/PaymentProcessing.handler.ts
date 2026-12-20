@@ -1,4 +1,5 @@
 import BillingAccount, { BillingAccountType } from '../../auth/model/BillingAccount';
+import type { ClientSession } from 'mongoose';
 import Receipt, { ReceiptType } from '../models/Receipt';
 import PaymentProcessorFactory from '../factory/PaymentProcessorFactory';
 import PlanSchema from '../../auth/model/PlanSchema';
@@ -256,10 +257,14 @@ export default class PaymentProcessingHandler {
   }
 
   private static collectRenewal(billingId: string, processor: PaymentProcessor) {
-    return SmartRetriesService.collect(billingId, processor, async (billing, paymentResult, amount, plan) => {
-      return paymentResult.success
-        ? this.createSuccessReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription')
-        : this.createFailureReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription');
+    return SmartRetriesService.collect(billingId, processor, async (billing, paymentResult, amount, plan, session) => {
+      if (!paymentResult.success) {
+        return this.createFailureReceipt(billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription');
+      }
+      const receipt = await this.createSuccessReceipt(
+        billing, paymentResult, amount, plan, 'Scheduled subscription payment', 'subscription', session
+      );
+      return session ? { _id: receipt._id, afterCommit: () => this.publishSuccessReceipt(receipt) } : receipt;
     });
   }
 
@@ -528,7 +533,8 @@ export default class PaymentProcessingHandler {
     amount: number,
     plan: any,
     description: string | undefined,
-    revenueCategory: ReceiptRevenueCategory
+    revenueCategory: ReceiptRevenueCategory,
+    session?: ClientSession
   ): Promise<ReceiptType> {
     const receipt = new Receipt({
       transactionId: `TXN_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
@@ -561,16 +567,19 @@ export default class PaymentProcessingHandler {
       transactionDate: new Date(),
     });
 
-    await receipt.save();
-    console.info(`[PaymentProcessingHandler] Success receipt created: ${receipt.transactionId}`);
+    await receipt.save({ session });
+    if (!session) this.publishSuccessReceipt(receipt);
+    return receipt;
+  }
 
-    // Emit payment success event for notifications
-    eventBus.publish('billing.payment.success', {
+  private static publishSuccessReceipt(receipt: ReceiptType) {
+    console.info(`[PaymentProcessingHandler] Success receipt created: ${receipt.transactionId}`);
+    void eventBus.publish('billing.payment.success', {
       receiptId: receipt._id,
       receipt: receipt.toObject(),
+    }).catch(error => {
+      logger.error({ receiptId: receipt._id, error: error.message }, '[PaymentProcessingHandler] Success notification failed');
     });
-
-    return receipt;
   }
 
   private static async createFailureReceipt(
