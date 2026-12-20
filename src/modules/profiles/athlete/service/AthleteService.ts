@@ -1,20 +1,29 @@
 import { Request, Response } from 'express';
 import { eventBus } from '../../../../lib/eventBus';
 import error from '../../../../middleware/error';
-import { AdvFilters } from '../../../../utils/advFilter/AdvFilters';
-import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../../middleware/asyncHandler';
-import { AthleteProfileHandler, AthleteProfileInput, PublicAthleteDirectoryHandler } from '../handlers/AtheleteProfileHandler';
+import { AthleteProfileInput, PublicAthleteDirectoryHandler } from '../handlers/AtheleteProfileHandler';
+import { AdminAthleteDirectory } from '../handlers/AdminAthleteDirectory';
 import { IAthlete } from '../models/AthleteModel';
 import { CRUDService } from '../../../../utils/baseCRUD';
 import { ProfileActionsHandler } from '../handlers/ProfileActionsHandler';
 import logger from '../../../../utils/logger';
 
 export default class AthleteService extends CRUDService {
-  constructor({ includeTestAccounts = false } = {}) {
-    super(includeTestAccounts ? AthleteProfileHandler : PublicAthleteDirectoryHandler);
+  constructor() {
+    super(PublicAthleteDirectoryHandler);
     this.queryKeys = ['fullName', 'college', 'email'];
   }
+
+  public getAdminDirectory = asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const result = await new AdminAthleteDirectory().search(req.query);
+      return res.status(200).json({ success: true, ...result });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
   async createProfile(userId: string, data: AthleteProfileInput): Promise<IAthlete> {
     return await this.handler.create({ ...data, userId });
   }
