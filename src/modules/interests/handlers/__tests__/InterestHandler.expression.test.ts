@@ -16,7 +16,7 @@ describe('InterestHandler expression validation and limits', () => {
     jest.restoreAllMocks();
   });
 
-  function mockEligibleBase(limit = 3) {
+  function mockEligibleBase(limit = 3, minimum?: number) {
     jest.spyOn(AthleteModel, 'findById').mockResolvedValue({ _id: athleteId, isActive: true } as any);
     jest.spyOn(TeamModel, 'findById').mockResolvedValue({
       _id: teamId,
@@ -27,7 +27,13 @@ describe('InterestHandler expression validation and limits', () => {
     } as any);
     jest.spyOn(BillingAccount, 'findOne').mockReturnValue({
       populate: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue({ status: 'active', needsUpdate: false, entitlements: { teamInterestsPerMonth: limit } }),
+        lean: jest.fn().mockResolvedValue({
+          status: 'active',
+          needsUpdate: false,
+          entitlements: { teamInterestsPerMonth: 0 },
+          plan: { entitlements: { teamInterestsPerMonth: limit } },
+          entitlementOverrides: { teamInterestsPerMonth: minimum },
+        }),
       }),
     } as any);
   }
@@ -99,6 +105,26 @@ describe('InterestHandler expression validation and limits', () => {
       })
     ).rejects.toMatchObject({ code: 'INTEREST_COOLDOWN', statusCode: 409 });
     expect(quotaFind).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [3, 10, 10],
+    [12, 10, 12],
+  ])('allows the last send for plan %i and minimum %i', async (plan, minimum, limit) => {
+    mockEligibleBase(plan, minimum);
+    mockSession();
+    jest.spyOn(AthleteTeamInterestModel, 'findOne').mockReturnValue({ session: jest.fn().mockResolvedValue(null) } as any);
+    jest.spyOn(AthleteTeamInterestModel, 'create').mockResolvedValue([{}] as any);
+    const usage = { used: limit - 1, limitSnapshot: 3, save: jest.fn() };
+    usage.save.mockResolvedValue(usage);
+    jest.spyOn(InterestQuotaUsageModel, 'findOne').mockReturnValue({ session: jest.fn().mockResolvedValue(usage) } as any);
+
+    const handler = new InterestHandler();
+    const input = { athleteProfileId: athleteId.toString(), initiatedByUserId: userId.toString(), teamId: teamId.toString(), now };
+    const result = await handler.expressInterest(input);
+    expect(result.quota).toMatchObject({ limit, used: limit, remaining: 0 });
+    expect(usage.limitSnapshot).toBe(limit);
+    await expect(handler.expressInterest(input)).rejects.toMatchObject({ code: 'INTEREST_LIMIT_REACHED', statusCode: 429 });
   });
 
   it('rejects an exhausted monthly allowance with a stable error code', async () => {
