@@ -5,7 +5,7 @@ import { MessageModel } from '../../../messaging/models/Message';
 import { ProfileViewModel } from '../../analytics/model/ProfileViewModel';
 import { AthleteModel } from '../../athlete/models/AthleteModel';
 import { AgentAthleteAssignmentModel } from '../model/AgentAthleteAssignment';
-import { AgentSeatManager } from '../utils/AgentSeatManager';
+import { AgentSeatManager, type AgentSeatSummary } from '../utils/AgentSeatManager';
 
 type CardPayload<TSummary, THighlights = undefined> = {
   generatedAt: string;
@@ -41,7 +41,7 @@ type AthleteNeedingReplyHighlight = {
 };
 
 export class AgentDashboardHandler {
-  async getSeatsCard(agentProfileId: string): Promise<CardPayload<{ seatLimit: number; seatsUsed: number; seatsAvailable: number }>> {
+  async getSeatsCard(agentProfileId: string): Promise<CardPayload<Omit<AgentSeatSummary, 'source' | 'minimum'>>> {
     const summary = await AgentSeatManager.getSeatSummary(agentProfileId);
 
     return {
@@ -50,6 +50,7 @@ export class AgentDashboardHandler {
         seatLimit: summary.seatLimit,
         seatsUsed: summary.seatsUsed,
         seatsAvailable: summary.seatsAvailable,
+        scheduledDowngrade: summary.scheduledDowngrade,
       },
     };
   }

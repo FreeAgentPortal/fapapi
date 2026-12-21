@@ -10,6 +10,7 @@ import { applyBillingPlanSnapshot, calculateNextRenewalBillingDate, calculatePla
 import logger from '../../../utils/logger';
 import type { ReceiptRevenueCategory } from '../utils/subscriptionRevenue';
 import { RoleRegistry } from '../../auth/utils/RoleRegistry';
+import { AgentSeatManager } from '../../profiles/agent/utils/AgentSeatManager';
 import SmartRetriesService from '../services/SmartRetriesService';
 import { MonthlyRevenueForecastService } from '../services/MonthlyRevenueForecastService';
 
@@ -192,22 +193,41 @@ export default class PaymentProcessingHandler {
           continue;
         }
 
-        const livePlan = await PlanSchema.findById(scheduledPlanChange.plan).select('price yearlyDiscount').lean();
+        const livePlan = await PlanSchema.findById(scheduledPlanChange.plan).select('price yearlyDiscount entitlements.agentSeats').lean();
         if (!livePlan) {
           console.warn(`[PaymentProcessingHandler] Scheduled plan change skipped because plan ${scheduledPlanChange.plan} no longer exists.`);
           continue;
         }
 
-        applyBillingPlanSnapshot(billing, scheduledPlanChange as any);
-        billing.scheduledPlanChange = undefined;
-        billing.status = 'active';
-        billing.needsUpdate = false;
-
-        const cycleAmount = calculatePlanCycleAmount(livePlan, Boolean(billing.isYearly));
-        if (cycleAmount === 0) {
-          billing.nextBillingDate = undefined;
+        let seatConflict: string | null = null;
+        if (billing.profileType === 'agent') {
+          const seats = livePlan.entitlements?.agentSeats;
+          // Only a confirmed overage authorizes renewal at the existing rate.
+          // Leave the due change in place to block collection if the check cannot run.
+          if (seats == null || !Number.isSafeInteger(seats) || seats < 0) {
+            logger.error({ billingId: billing._id }, 'Scheduled agent plan has no valid seat allowance');
+            continue;
+          }
+          try {
+            seatConflict = await AgentSeatManager.getPlanChangeConflict(billing.profileId.toString(), seats);
+          } catch (err) {
+            logger.error({ billingId: billing._id, err }, 'Could not verify agent seats for scheduled plan change');
+            continue;
+          }
         }
 
+        if (!seatConflict) {
+          applyBillingPlanSnapshot(billing, scheduledPlanChange as any);
+          billing.status = 'active';
+          billing.needsUpdate = false;
+          const cycleAmount = calculatePlanCycleAmount(livePlan, Boolean(billing.isYearly));
+          if (cycleAmount === 0) {
+            billing.nextBillingDate = undefined;
+          }
+        }
+
+        // Clear incompatible downgrades before collection so the existing plan renews normally.
+        billing.scheduledPlanChange = undefined;
         SmartRetriesService.assertPlanChangeAllowed(billing);
         billing.$where = { ...billing.$where, updatedAt: billing.updatedAt };
         try {
@@ -216,6 +236,10 @@ export default class PaymentProcessingHandler {
           // A cancellation can win the guarded save. Continue with the other accounts.
           if (error instanceof ErrorUtil && error.statusCode === 409) continue;
           throw error;
+        }
+        if (seatConflict) {
+          logger.warn({ billingId: billing._id, reason: seatConflict }, 'Canceled scheduled agent plan change before renewal');
+          continue;
         }
         appliedCount++;
       }

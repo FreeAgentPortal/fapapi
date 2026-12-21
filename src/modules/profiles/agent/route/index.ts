@@ -32,6 +32,10 @@ router.route('/roster/invitations/me/count').get(rosterService.getMyInvitationCo
 router.route('/roster/invitations/me').get(rosterService.getMyInvitations);
 router.route('/roster/invitations/:invitationId/respond').post(rosterService.respondToInvitation);
 router.route('/roster/representation/me').delete(rosterService.removeMyAgent);
+router.route('/:id/seat-minimum')
+  .all(AuthMiddleware.authorizeRoles(['*', 'admin', 'developer']) as any)
+  .get(service.getSeatSettings)
+  .put(service.setSeatMinimum);
 router.route('/').post(service.create);
 router.route('/:id').put(service.updateResource).delete(service.removeResource);
 router.route('/:id').get(service.getResource);

@@ -15,6 +15,24 @@ export class AgentService extends CRUDService {
     this.queryKeys = ['displayName', 'agencyName', 'headline', 'organization.name', 'email'];
   }
 
+  public getSeatSettings = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
+    try {
+      const payload = await this.handler.getSeatSettings(req.params.id);
+      return res.json({ success: true, payload });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
+  public setSeatMinimum = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
+    try {
+      await this.handler.setSeatMinimum(req.params.id, req.body?.minimum);
+      return res.json({ success: true });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
   async createProfile(userId: string, data: Partial<IAgentProfile>): Promise<IAgentProfile> {
     try {
       const user = await User.findById(userId).lean();

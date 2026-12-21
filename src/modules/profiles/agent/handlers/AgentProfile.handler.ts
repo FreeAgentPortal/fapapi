@@ -5,10 +5,34 @@ import { AgentProfileModel, IAgentProfile } from '../model/AgentProfile';
 import BillingAccount from '../../../auth/model/BillingAccount';
 import { BillingValidator } from '../../../../utils/billingValidation';
 import logger from '../../../../utils/logger';
+import { AgentSeatManager } from '../utils/AgentSeatManager';
+import { validatePathObjectId } from '../managedAthlete/ManagedAthleteValidation';
 
 export class AgentProfileHandler extends CRUDHandler<IAgentProfile> {
   constructor() {
     super(AgentProfileModel);
+  }
+
+  protected async beforeCreate(data: Partial<IAgentProfile>) {
+    // Registration and normal profile edits never assign seats.
+    delete data.seatLimitOverride;
+  }
+
+  protected async beforeUpdate(_id: string, data: Partial<IAgentProfile>) {
+    delete data.seatLimitOverride;
+  }
+
+  async getSeatSettings(id: string) {
+    return AgentSeatManager.getSeatSettings(validatePathObjectId(id, 'Agent profile'));
+  }
+
+  async setSeatMinimum(id: string, minimum: unknown) {
+    validatePathObjectId(id, 'Agent profile');
+    if (minimum !== null && (typeof minimum !== 'number' || !Number.isSafeInteger(minimum) || minimum < 0)) {
+      throw new ErrorUtil('Enter a non-negative whole number of seats or clear the minimum.', 400);
+    }
+    const updated = await this.Schema.updateOne({ _id: id }, { $set: { seatLimitOverride: minimum } }, { runValidators: true });
+    if (!updated.matchedCount) throw new ErrorUtil('Agent profile not found.', 404);
   }
 
   protected async afterCreate(doc: IAgentProfile): Promise<void> {
