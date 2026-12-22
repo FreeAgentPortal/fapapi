@@ -217,7 +217,7 @@ export class InterestHandler {
   }
 
   async markViewed(interestId: string, teamId: string, userId: string) {
-    await this.requireTeamAccess(teamId, userId);
+    await this.requireTeamAccess(teamId, userId, 'write');
     this.requireValidInterestId(interestId);
     const now = new Date();
     const interest = await AthleteTeamInterestModel.findOneAndUpdate(
@@ -233,7 +233,7 @@ export class InterestHandler {
   }
 
   async dismiss(interestId: string, teamId: string, userId: string) {
-    await this.requireTeamAccess(teamId, userId);
+    await this.requireTeamAccess(teamId, userId, 'write');
     this.requireValidInterestId(interestId);
     const interest = await AthleteTeamInterestModel.findOne({ _id: interestId, teamProfile: teamId });
     if (!interest) throw new InterestError('INTEREST_FORBIDDEN', 'Interest was not found for this team.', 404);
@@ -256,7 +256,7 @@ export class InterestHandler {
     userId: string;
     message?: unknown;
   }): Promise<ConversationResult> {
-    await this.requireTeamAccess(input.teamId, input.userId);
+    await this.requireTeamAccess(input.teamId, input.userId, 'write');
     this.requireValidInterestId(input.interestId);
     const interest = await AthleteTeamInterestModel.findOne({ _id: input.interestId, teamProfile: input.teamId });
     if (!interest) throw new InterestError('INTEREST_FORBIDDEN', 'Interest was not found for this team.', 404);
@@ -346,18 +346,21 @@ export class InterestHandler {
     }
     const team = await TeamModel.findById(teamId);
     const claimed = Boolean(team?.linkedUsers?.some((member: any) => member?.user || Types.ObjectId.isValid(member)));
-    if (!team || team.openToTryouts !== true || team.isActivelyRecruiting !== true || !claimed) {
+    if (!team || team.isTestAccount || team.openToTryouts !== true || team.isActivelyRecruiting !== true || !claimed) {
       throw new InterestError('TEAM_NOT_ELIGIBLE', 'This team is not currently accepting interest.', 409);
     }
     return team;
   }
 
-  private async requireTeamAccess(teamId: string, userId: string): Promise<ITeamProfile> {
+  private async requireTeamAccess(teamId: string, userId: string, access: 'read' | 'write' = 'read'): Promise<ITeamProfile> {
     if (!teamId || !userId || !Types.ObjectId.isValid(teamId) || !Types.ObjectId.isValid(userId)) {
       throw new InterestError('INTEREST_FORBIDDEN', 'A linked team profile is required.', 403);
     }
     const team = await TeamModel.findOne({ _id: teamId, 'linkedUsers.user': userId });
     if (!team) throw new InterestError('INTEREST_FORBIDDEN', 'You do not have access to this team inbox.', 403);
+    if (access === 'write' && team.isTestAccount) {
+      throw new InterestError('INTEREST_FORBIDDEN', 'The interest inbox is read-only for test teams.', 403);
+    }
     return team;
   }
 

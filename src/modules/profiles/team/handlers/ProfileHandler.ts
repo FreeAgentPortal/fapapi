@@ -1,7 +1,7 @@
 import User from '../../../auth/model/User';
 import TeamModel, { ITeamProfile } from '../model/TeamModel';
-import { CRUDHandler } from '../../../../utils/baseCRUD';
-import { Types } from 'mongoose';
+import { CRUDHandler, PaginationOptions } from '../../../../utils/baseCRUD';
+import { isObjectIdOrHexString, Types } from 'mongoose';
 import { ModelMap } from '../../../../utils/ModelMap';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import { IAthlete } from '../../athlete/models/AthleteModel';
@@ -13,6 +13,26 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
   constructor() {
     super(TeamModel);
     this.modelMap = ModelMap;
+  }
+
+  protected async beforeCreate(data: Partial<ITeamProfile>): Promise<void> {
+    delete data.isTestAccount;
+  }
+
+  protected async beforeUpdate(_id: string, data: Partial<ITeamProfile>): Promise<void> {
+    delete data.isTestAccount;
+  }
+
+  async setTestAccount(id: string | undefined, isTestAccount: unknown): Promise<ITeamProfile> {
+    if (!isObjectIdOrHexString(id)) throw new ErrorUtil('Invalid team profile ID', 400);
+    if (typeof isTestAccount !== 'boolean') throw new ErrorUtil('isTestAccount must be a boolean', 400);
+    const team = await this.Schema.findByIdAndUpdate(
+      id,
+      { $set: { isTestAccount } },
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!team) throw new ErrorUtil('Team profile not found', 404);
+    return team;
   }
 
   async create(data: any): Promise<ITeamProfile> {
@@ -31,8 +51,8 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
     return profile;
   }
 
-  async fetch(id: string): Promise<any | null> {
-    return await this.Schema.findById(id)
+  async fetch(id: string, publicOnly = false): Promise<any | null> {
+    return await this.Schema.findOne({ _id: id, ...(publicOnly && { isTestAccount: { $ne: true } }) })
       .populate({
         path: 'linkedUsers.user',
         model: 'User',
@@ -180,5 +200,18 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
       console.error('[TeamProfileActions] Error fetching favorited athletes:', error);
       throw new ErrorUtil('Failed to fetch favorited athletes', 500);
     }
+  }
+}
+
+export class PublicTeamDirectoryHandler extends TeamProfileHandler {
+  async fetchAll(options: PaginationOptions) {
+    return super.fetchAll({
+      ...options,
+      filters: [...options.filters, { isTestAccount: { $ne: true } }],
+    });
+  }
+
+  async fetch(id: string) {
+    return super.fetch(id, true);
   }
 }

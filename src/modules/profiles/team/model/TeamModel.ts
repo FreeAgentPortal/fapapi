@@ -21,6 +21,7 @@ export interface ITeamProfile extends Document {
   color: string; // e.g., "#AA0000" for team color
   alternateColor?: string; // e.g., "#FFFFFF" for alternate color
   isActive?: boolean; // Whether the team is currently active
+  isTestAccount?: boolean;
   isActivelyRecruiting?: boolean; // Whether the team is actively recruiting new athletes
   isAllStar?: boolean; // Whether the team is an All-Star team
   logoUrl?: string; // URL for the team's logo
@@ -115,6 +116,7 @@ const TeamProfileSchema: Schema = new Schema<ITeamProfile>(
       match: /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/, // Optional hex color format
     },
     isActive: { type: Boolean, default: true }, // Whether the team is currently active
+    isTestAccount: { type: Boolean, default: false },
     isAllStar: { type: Boolean, default: false }, // Whether the team is an All-Star team
     logos: [
       {

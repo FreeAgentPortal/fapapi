@@ -28,6 +28,9 @@ export class RepresentativeConversationService {
       ? await TeamModel.findById(senderId).lean()
       : await AgentProfileModel.findById(senderId).lean();
     if (!sender || (senderRole === 'agent' && sender.isActive === false)) throw new ErrorUtil('Sender profile unavailable.', 403);
+    if (senderRole === 'team' && 'isTestAccount' in sender && sender.isTestAccount) {
+      throw new ErrorUtil('Messaging is disabled for test teams.', 403);
+    }
     const agent = await AgentProfileModel.findById(representativeId).lean();
     if (!agent || agent.isActive === false) throw new ErrorUtil('Representative profile unavailable.', 404);
 

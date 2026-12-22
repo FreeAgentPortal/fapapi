@@ -1,4 +1,5 @@
-import { Response } from 'express';
+import { NextFunction, Response } from 'express';
+import TeamModel from '../../profiles/team/model/TeamModel';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { ConversationHandler } from '../handlers/Conversation.handler';
@@ -20,6 +21,17 @@ export class ConversationService extends CRUDService {
     };
     this.queryKeys = ['participants.team', 'participants.athlete'];
   }
+
+  public checkTeamInbox = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const teamId = req.user.profileRefs?.team;
+    const service = req.headers['x-service-name'];
+    // Inbox reads select a role. The shared read-receipt endpoint has no role parameter.
+    const asTeam = req.query.role === 'team' || service === 'team' || !service;
+    if (asTeam && teamId && await TeamModel.exists({ _id: teamId, isTestAccount: true })) {
+      return res.status(403).json({ message: 'Messaging is disabled for test teams.' });
+    }
+    next();
+  });
 
   public startConversation = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
     try {

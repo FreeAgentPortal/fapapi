@@ -26,6 +26,7 @@ export class ConversationHandler {
       logger.debug({ teamId }, 'startConversation: team not found');
       throw new ErrorUtil('Team profile not found', 404);
     }
+    if (team.isTestAccount) throw new ErrorUtil('Messaging is disabled for test teams.', 403);
     logger.debug({ teamId }, 'startConversation: team found');
 
     const athlete = await AthleteModel.findById(athleteId);
@@ -122,6 +123,10 @@ export class ConversationHandler {
 
     logger.debug({ conversationId, senderProfileId, senderRole }, 'sendMessage: asserting sender authorization');
     this.assertAuthorizedSender(conversation, senderProfileId, senderRole);
+    const teamId = conversation.participants.team;
+    if (teamId && await TeamModel.exists({ _id: teamId, isTestAccount: true })) {
+      throw new ErrorUtil('Messaging is disabled for test teams.', 403);
+    }
     if (conversation.participants.team && conversation.participants.athlete && conversation.participants.agent &&
         (!athleteHasActiveAgent || String(athlete?.agent?.profile) !== String(conversation.participants.agent))) {
       throw new ErrorUtil('The representative for this athlete has changed. Start a new conversation with the current representative.', 403);

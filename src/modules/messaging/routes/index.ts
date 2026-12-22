@@ -9,14 +9,14 @@ const router = express.Router();
 const service = new ConversationService();
 
 router.use(AuthMiddleware.protect);
-router.use('/admin/message', messageRoutes);
+router.use('/admin/message', service.checkTeamInbox, messageRoutes);
 router.use('/admin', adminRoutes);
-router.use('/unread-alerts', unreadAlertsRoutes);
+router.use('/unread-alerts', service.checkTeamInbox, unreadAlertsRoutes);
 
-router.route('/count').get(service.getUnreadConversationCount);
-router.route('/').get(service.getConversations).post(service.startConversation);
+router.route('/count').get(service.checkTeamInbox, service.getUnreadConversationCount);
+router.route('/').get(service.checkTeamInbox, service.getConversations).post(service.startConversation);
 
-router.route('/:conversationId/messages').post(service.sendMessage).get(service.getConversation);
+router.route('/:conversationId/messages').post(service.sendMessage).get(service.checkTeamInbox, service.getConversation);
 
 router.route('/health').get((req, res) => {
   res.status(200).json({

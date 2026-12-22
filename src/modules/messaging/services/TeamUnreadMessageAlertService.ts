@@ -30,7 +30,7 @@ export class TeamUnreadMessageAlertService {
     if (String(conversation.participants.team) !== String(message.receiver.profile)) return result;
 
     const team = await TeamModel.findById(message.receiver.profile).lean();
-    if (!team || team.isActive === false || team.alertsEnabled === false) return result;
+    if (!team || team.isTestAccount || team.isActive === false || team.alertsEnabled === false) return result;
 
     const linkedUserIds = (team.linkedUsers || []).map((member) => member.user?._id || member.user).filter(Boolean);
     const users = await User.find({

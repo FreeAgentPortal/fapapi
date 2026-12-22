@@ -207,14 +207,13 @@ export class ProfileViewHandler {
       _id: profileId,
       [context.ownerField]: userId,
     };
-    if (context.supportsActive) {
-      // ownershipQuery.isActive = { $ne: false };
-    }
+    // Keep browsing available, but never record or publish a test team's views.
+    if (context.viewerType === 'team') ownershipQuery.isTestAccount = { $ne: true };
 
     const profileExists = await ModelMap[context.modelKey].exists(ownershipQuery);
     if (!profileExists) {
       logger.debug({ serviceName, userId, profileId }, '[ProfileViewHandler] resolveViewerContext: viewer profile missing, inactive, or not owned');
-      throw new ErrorUtil('Selected viewer profile is missing, inactive, or not owned by the authenticated user', 403);
+      throw new ErrorUtil('This profile cannot record views.', 403);
     }
 
     logger.debug({ viewerType: context.viewerType, userId, profileId }, '[ProfileViewHandler] resolveViewerContext: resolved');

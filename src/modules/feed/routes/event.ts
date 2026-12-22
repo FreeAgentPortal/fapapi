@@ -16,7 +16,7 @@ router.route('/:id').get(service.getResource);
 
 // Authenticated routes
 router.use(AuthMiddleware.protect);
-router.route('/').post(service.create);
+router.route('/').post(service.checkEventCreation, service.create);
 router.route('/:id').put(service.updateResource).delete(service.removeResource);
 router.route('/:teamId/stats').get(service.getEventsStatsByTeam);
 

@@ -1,4 +1,6 @@
-import { Request, Response } from 'express';
+import { NextFunction, Request, Response } from 'express';
+import { isObjectIdOrHexString } from 'mongoose';
+import TeamModel from '../../profiles/team/model/TeamModel';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { CRUDService } from '../../../utils/baseCRUD';
 import { EventHandler } from '../handlers/Event.handler';
@@ -13,6 +15,19 @@ export class EventService extends CRUDService {
   constructor() {
     super(EventHandler);
   }
+
+  public checkEventCreation = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const organizer = req.body?.teamProfileId;
+    if (!isObjectIdOrHexString(organizer)) {
+      return res.status(400).json({ message: 'A valid team profile is required.' });
+    }
+    // Check both sides so changing the organizer cannot bypass the caller's restriction.
+    const teamIds = [organizer, req.user.profileRefs?.team].filter(Boolean);
+    if (await TeamModel.exists({ _id: { $in: teamIds }, isTestAccount: true })) {
+      return res.status(403).json({ message: 'Event creation is disabled for test teams.' });
+    }
+    next();
+  });
 
   public getEventsStatsByTeam = asyncHandler(async (req: AuthenticatedRequest | Request, res: Response) => {
     try {

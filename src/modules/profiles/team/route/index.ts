@@ -1,10 +1,12 @@
 import express from 'express';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
-import TeamService from '../service/TeamService';
+import TeamService, { PublicTeamDirectoryService } from '../service/TeamService';
 
 const router = express.Router();
 
 const service = new TeamService();
+const directory = new PublicTeamDirectoryService();
+const canReadTeams = AuthMiddleware.authorizeRoles(['admin', 'developer', 'teams.read', '*']) as any;
 
 router.route('/health').get((req, res) => {
   res.status(200).json({
@@ -22,13 +24,16 @@ router.route('/invite').post(AuthMiddleware.protect, service.inviteTeam); // inv
 router.route('/validate-token').post(AuthMiddleware.protect, service.validateToken); // validate claim token
 
 router.route('/check').get(service.checkResource); // check if a resource exists in the database
-router.route('/').get(service.getResources).post(AuthMiddleware.protect, service.create); // ideally this would never be used as profiles should be created during registration
+router.get('/manage', AuthMiddleware.protect, canReadTeams, service.getResources);
+router.get('/manage/:id', AuthMiddleware.protect, canReadTeams, service.getResource);
+router.put('/:id/test-account', AuthMiddleware.protect, AuthMiddleware.authorizeRoles(['admin', 'developer']) as any, service.setTestAccount);
+router.route('/').get(directory.getResources).post(AuthMiddleware.protect, service.create);
 router
   .route('/:id')
-  .get(service.getResource) // get public profile by id
+  .get(directory.getResource) // get public profile by id
   .put(AuthMiddleware.protect, service.updateResource) // update profile by user id
   .delete(AuthMiddleware.protect, AuthMiddleware.authorizeRoles(['admin', 'developer', 'teams.delete']) as any, service.removeResource); // delete profile by user id
-router.route('/profile/:id').get(AuthMiddleware.protect, service.getResource); // get profile by user id
+router.get('/profile/:id', AuthMiddleware.protect, service.getLinkedProfile, directory.getResource);
 
 // authenticated routes
 export default router;

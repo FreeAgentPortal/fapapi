@@ -1,5 +1,5 @@
-import { Request, Response } from 'express';
-import TeamProfileHandler from '../handlers/ProfileHandler';
+import { NextFunction, Request, Response } from 'express';
+import TeamProfileHandler, { PublicTeamDirectoryHandler } from '../handlers/ProfileHandler';
 import { eventBus } from '../../../../lib/eventBus';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import AuthenticationHandler from '../handlers/AuthenticationHandler';
@@ -8,6 +8,15 @@ import { CRUDService } from '../../../../utils/baseCRUD';
 import asyncHandler from '../../../../middleware/asyncHandler';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import { ModelMap } from '../../../../utils/ModelMap';
+
+const directoryQueryKeys = ['name', 'description', 'tags'];
+
+export class PublicTeamDirectoryService extends CRUDService {
+  constructor() {
+    super(PublicTeamDirectoryHandler);
+    this.queryKeys = directoryQueryKeys;
+  }
+}
 
 export default class TeamService extends CRUDService {
   private modelMap: Record<string, any>;
@@ -18,9 +27,25 @@ export default class TeamService extends CRUDService {
       create: true,
       validateToken: true,
     };
-    this.queryKeys = ['name', 'description', 'tags'];
+    this.queryKeys = directoryQueryKeys;
     this.modelMap = ModelMap;
   }
+
+  public setTestAccount = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const payload = await this.handler.setTestAccount(req.params.id, req.body?.isTestAccount);
+      return res.status(200).json({ success: true, payload });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
+  public getLinkedProfile = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    // Other profiles use the public visibility rules, even on the legacy authenticated route.
+    if (String(req.user.profileRefs?.team) !== req.params.id) return next();
+    return this.getResource(req, res);
+  });
+
   public checkResource = async (req: Request, res: Response): Promise<Response> => {
     try {
       const exists = await this.authHandler.checkResourceExists(req);
