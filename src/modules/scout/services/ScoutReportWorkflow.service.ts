@@ -1,10 +1,13 @@
+import { Types } from 'mongoose';
+import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 import ScoutReport from '../models/ScoutReport';
+import TeamModel from '../../profiles/team/model/TeamModel';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import { ScoutModel } from '../../profiles/scout/model/ScoutProfile';
 import User from '../../auth/model/User';
 import { ScoutAudit } from '../models/Portfolio';
 import { PortfolioAccessService } from './PortfolioAccess.service';
-import { fail, id, paged, text } from '../utils/portfolioInput';
+import { actorId, fail, id, paged, text } from '../utils/portfolioInput';
 import { aggregateRating, ratingFromBreakdown } from '../utils/rating';
 import { reportInput, validateReportQuery } from '../utils/reportInput';
 import { publishScoutEvent, transaction } from '../utils/transaction';
@@ -51,6 +54,38 @@ export class ScoutReportWorkflowService {
       athlete: { ...entry.athlete, ...athleteMap.get(String(entry.athleteId)) },
       scout: { ...entry.scout, ...scoutMap.get(String(entry.scoutId)) },
     })), count, page, limit);
+  }
+
+  async listForTeam(user: AuthenticatedRequest['user'], athleteId: unknown, page: number, limit: number) {
+    const userId = actorId(user?._id);
+    const teamId = user?.profileRefs?.team;
+    if (user?.isActive === false || !teamId || !Types.ObjectId.isValid(String(teamId))) {
+      fail('Active team membership required', 403);
+    }
+    const athlete = new Types.ObjectId(id(athleteId));
+    const team = await TeamModel.exists({ _id: teamId, isActive: { $ne: false }, 'linkedUsers.user': userId });
+    if (!team) fail('Active team membership required', 403);
+
+    // Team views must stay public-only even if the same account also moderates reports.
+    const [result] = await ScoutReport.aggregate([
+      { $match: { athleteId: athlete, isPublic: true, status: 'approved', isFinalized: true, isDraft: { $ne: true } } },
+      { $facet: {
+        entries: [
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          { $project: {
+            athleteId: 1, scout: { displayName: '$scout.name' }, sport: 1, league: 1, reportType: 1,
+            diamondRating: 1, ratingBreakdown: 1, observations: 1, strengths: 1, weaknesses: 1,
+            recommendations: 1, verifiedMetrics: 1, unverifiedMetrics: 1, tags: 1,
+            createdAt: 1, isPublic: 1, isFinalized: 1, status: 1,
+          } },
+        ],
+        stats: [{ $group: { _id: null, totalCount: { $sum: 1 }, averageRating: { $avg: '$diamondRating' } } }],
+      } },
+    ]);
+    const stats = result.stats[0];
+    return { ...paged(result.entries, stats?.totalCount ?? 0, page, limit), averageRating: stats?.averageRating ?? null };
   }
 
   async get(userId: string, reportId: string) {

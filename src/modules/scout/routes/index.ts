@@ -30,8 +30,9 @@ router.route('/reviews/:reviewId').get(portfolios.review).patch(portfolios.saveR
 router.route('/reviews/:reviewId/items/:itemId').get(portfolios.readItemFeedback).put(portfolios.itemFeedback);
 router.post('/reviews/:reviewId/decline', portfolios.decline);
 router.post('/reviews/:reviewId/report', portfolios.report);
+router.get('/team/athletes/:athleteId/reports', reports.listForTeam);
 router.route('/').get(reports.list).post(reports.create);
 router.route('/:id').get(reports.get).put(reports.update).delete(reports.remove);
-router.post('/:id/handle', reports.decide);
+router.post('/:id/handle', reports.decide); 
 
 export default router;

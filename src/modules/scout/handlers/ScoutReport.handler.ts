@@ -18,6 +18,12 @@ export class ScoutReportHandler {
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json({ success: true, ...await this.reports.list(actorId(req.user?._id), req.query, p.page, p.limit) });
   });
+  listForTeam = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const { page, limit } = pagination(req.query);
+    const result = await this.reports.listForTeam(req.user, req.params.athleteId, page, limit);
+    return res.json({ success: true, ...result });
+  });
   get = this.handle((req, user) => this.reports.get(user, req.params.id as string));
   create = this.handle((req, user) => this.reports.create(user, req.body));
   update = this.handle((req, user) => this.reports.update(user, req.params.id as string, req.body));
