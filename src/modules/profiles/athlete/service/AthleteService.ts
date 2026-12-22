@@ -1,18 +1,42 @@
-import { Request, Response } from 'express';
+import { NextFunction, Request, Response } from 'express';
+import { isObjectIdOrHexString } from 'mongoose';
+import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
+import TeamModel from '../../team/model/TeamModel';
 import { eventBus } from '../../../../lib/eventBus';
 import error from '../../../../middleware/error';
 import asyncHandler from '../../../../middleware/asyncHandler';
-import { AthleteProfileInput, PublicAthleteDirectoryHandler } from '../handlers/AtheleteProfileHandler';
+import { AthleteProfileInput, PublicAthleteDirectoryHandler, TeamAthleteDirectoryHandler } from '../handlers/AtheleteProfileHandler';
 import { AdminAthleteDirectory } from '../handlers/AdminAthleteDirectory';
 import { IAthlete } from '../models/AthleteModel';
 import { CRUDService } from '../../../../utils/baseCRUD';
 import { ProfileActionsHandler } from '../handlers/ProfileActionsHandler';
 import logger from '../../../../utils/logger';
 
+const directoryQueryKeys = ['fullName', 'college', 'email'];
+
+export class TeamAthleteDirectoryService extends CRUDService {
+  constructor() {
+    super(TeamAthleteDirectoryHandler);
+    this.queryKeys = directoryQueryKeys;
+  }
+
+  requireActiveTeam = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const teamId = req.user.profileRefs?.team;
+    const member = isObjectIdOrHexString(teamId) && req.user.isActive !== false && await TeamModel.exists({
+      _id: teamId,
+      isActive: { $ne: false },
+      'linkedUsers.user': req.user._id,
+    });
+    if (!member) return res.status(403).json({ success: false, message: 'Active team membership required.' });
+    res.set('Cache-Control', 'private, no-store');
+    next();
+  });
+}
+
 export default class AthleteService extends CRUDService {
   constructor() {
     super(PublicAthleteDirectoryHandler);
-    this.queryKeys = ['fullName', 'college', 'email'];
+    this.queryKeys = directoryQueryKeys;
   }
 
   public getAdminDirectory = asyncHandler(async (req: Request, res: Response) => {

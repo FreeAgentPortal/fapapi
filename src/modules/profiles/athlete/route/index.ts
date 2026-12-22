@@ -1,6 +1,6 @@
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
-import AthleteService from '../service/AthleteService';
+import AthleteService, { TeamAthleteDirectoryService } from '../service/AthleteService';
 import ProfileService from '../service/ProfileService';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
 import profileRoutes from './profileRoutes';
@@ -9,6 +9,7 @@ import viewRoutes from './view';
 const router = express.Router();
 
 const service = new AthleteService();
+const teamDirectory = new TeamAthleteDirectoryService();
 const profileService = new ProfileService();
 
 router.use('/profile', profileRoutes);
@@ -22,6 +23,8 @@ router.route('/health').get((req, res) => {
 });
 
 router.route('/').get(service.getResources);
+router.get('/team', AuthMiddleware.protect, teamDirectory.requireActiveTeam, teamDirectory.getResources);
+router.get('/team/:id/citizenship', AuthMiddleware.protect, teamDirectory.requireActiveTeam, teamDirectory.getResource);
 router.get(
   '/espn-preview/:espnId',
   rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false }),

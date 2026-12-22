@@ -163,3 +163,29 @@ export class PublicAthleteDirectoryHandler extends AthleteProfileHandler {
     });
   }
 }
+
+// Only mounted behind the active team membership check.
+export class TeamAthleteDirectoryHandler extends CRUDHandler<IAthlete> {
+  constructor() {
+    super(AthleteModel);
+  }
+
+  async fetchAll(options: PaginationOptions) {
+    const pages = await super.fetchAll({
+      ...options,
+      filters: [...options.filters, { isActive: true, isTestAccount: { $ne: true } }],
+    });
+    // Passport status belongs on the individual athlete's overview.
+    for (const page of pages) {
+      for (const athlete of page.entries) delete athlete.hasPassport;
+    }
+    return pages;
+  }
+
+  async fetch(id: string) {
+    if (!mongoose.isObjectIdOrHexString(id)) throw new ErrorUtil('Invalid athlete ID.', 400);
+    return this.Schema.findOne({ _id: id, isActive: true, isTestAccount: { $ne: true } })
+      .select('_id citizenships dualCitizenship hasPassport')
+      .lean();
+  }
+}
