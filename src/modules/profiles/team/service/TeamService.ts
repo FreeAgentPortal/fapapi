@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
-import TeamProfileHandler, { PublicTeamDirectoryHandler } from '../handlers/ProfileHandler';
+import { ManagedTeamDirectoryHandler, PublicTeamDirectoryHandler } from '../handlers/ProfileHandler';
 import { eventBus } from '../../../../lib/eventBus';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import AuthenticationHandler from '../handlers/AuthenticationHandler';
@@ -21,7 +21,7 @@ export class PublicTeamDirectoryService extends CRUDService {
 export default class TeamService extends CRUDService {
   private modelMap: Record<string, any>;
   constructor(private readonly authHandler: AuthenticationHandler = new AuthenticationHandler()) {
-    super(TeamProfileHandler);
+    super(ManagedTeamDirectoryHandler);
     this.requiresAuth = {
       updateResource: true,
       create: true,
@@ -110,6 +110,15 @@ export default class TeamService extends CRUDService {
       return res.status(200).json({ valid: isValid });
     } catch (err) {
       console.error('Error validating token:', err);
+      return error(err, req, res);
+    }
+  });
+
+  public removeTeamMember = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      await this.handler.detach(req.params.id, req.params.userId);
+      return res.status(200).json({ success: true, message: 'Team member removed.' });
+    } catch (err) {
       return error(err, req, res);
     }
   });

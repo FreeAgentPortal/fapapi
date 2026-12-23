@@ -21,6 +21,10 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
 
   protected async beforeUpdate(_id: string, data: Partial<ITeamProfile>): Promise<void> {
     delete data.isTestAccount;
+    // A stale profile form must not restore a removed membership or bypass member management.
+    for (const key of Object.keys(data)) {
+      if (key === 'linkedUsers' || key.startsWith('linkedUsers.')) Reflect.deleteProperty(data, key);
+    }
   }
 
   async setTestAccount(id: string | undefined, isTestAccount: unknown): Promise<ITeamProfile> {
@@ -113,6 +117,30 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
     });
   }
 
+  async detach(teamId: string, userId: string): Promise<void> {
+    if (!isObjectIdOrHexString(teamId)) throw new ErrorUtil('Invalid team profile ID', 400);
+    if (!isObjectIdOrHexString(userId)) throw new ErrorUtil('Invalid user ID', 400);
+
+    const team = new Types.ObjectId(teamId);
+    const user = new Types.ObjectId(userId);
+    await this.Schema.db.transaction(async session => {
+      const result = await this.Schema.updateOne(
+        { _id: team, 'linkedUsers.user': user },
+        { $pull: { linkedUsers: { user } } },
+        { session }
+      );
+      if (!result.matchedCount) throw new ErrorUtil('Team membership not found', 404);
+
+      // profileRefs is Mixed. Older links store a string, newer claims can store an ObjectId.
+      // A user may already have switched to another team, which must keep its reference.
+      await User.updateOne(
+        { _id: user, 'profileRefs.team': { $in: [team, team.toHexString()] } },
+        { $unset: { 'profileRefs.team': 1 } },
+        { session }
+      );
+    });
+  }
+
   async validateToken(token: string): Promise<{ isValid: boolean; team: ITeamProfile | null; token: any }> {
     // find the token
     const doc = await this.modelMap['token'].validateRaw({
@@ -200,6 +228,19 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
       console.error('[TeamProfileActions] Error fetching favorited athletes:', error);
       throw new ErrorUtil('Failed to fetch favorited athletes', 500);
     }
+  }
+}
+
+export class ManagedTeamDirectoryHandler extends TeamProfileHandler {
+  async fetchAll(options: PaginationOptions) {
+    const pages = await super.fetchAll(options);
+    // Populate the current admin page in one batch, leaving public team results unchanged.
+    await this.Schema.populate(pages.flatMap(page => page.entries), {
+      path: 'linkedUsers.user',
+      select: '_id fullName firstName lastName email',
+      options: { lean: true },
+    });
+    return pages;
   }
 }
 
