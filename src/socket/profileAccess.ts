@@ -61,6 +61,15 @@ export async function resolveSocketProfile(socket: ProfileSocket, identity: Prof
   if (!socket.data.account || socket.data.account.expiresAt <= Date.now()) {
     throw new SocketAccessError('Session expired.');
   }
+  if (socket.data.account.support) {
+    const { resolveSupport } = await import('../modules/auth/imposter/sessions');
+    const session = await resolveSupport(socket.data.account.support.token);
+    if (identity.profileType !== 'team' || identity.profileId !== session.teamId) {
+      throw new SocketAccessError('Profile access denied.');
+    }
+    socket.data.account.expiresAt = session.expiresAt.getTime();
+    return { profile: { ...identity, displayName: session.teamName }, canReportPresence: false };
+  }
   const [account, document] = await Promise.all([
     User.findById(socket.data.account.userId).select('_id isActive profileRefs').lean(),
     profileModels[identity.profileType].findById(identity.profileId)
@@ -74,9 +83,14 @@ export async function resolveSocketProfile(socket: ProfileSocket, identity: Prof
 // Batch revalidation keeps deactivation, access revocation and name changes current
 // without issuing separate account/profile queries for every browser tab.
 export async function resolveRegisteredProfiles(sockets: ProfileSocket[]): Promise<Map<string, AuthorizedProfile>> {
-  const registered = sockets.filter((socket) => socket.connected && socket.data.profile && socket.data.account.expiresAt > Date.now())
+  const active = sockets.filter((socket) => socket.connected && socket.data.profile && socket.data.account.expiresAt > Date.now())
     .map((socket) => ({ socket, identity: socket.data.profile!, account: socket.data.account }));
   const authorized = new Map<string, AuthorizedProfile>();
+  const registered = active.filter(({ account }) => !account.support);
+  await Promise.all(active.filter(({ account }) => account.support).map(async ({ socket, identity }) => {
+    try { authorized.set(socket.id, await resolveSocketProfile(socket, identity)); }
+    catch { /* The presence sweep disconnects sessions it cannot verify. */ }
+  }));
   if (!registered.length) return authorized;
 
   const accounts = await User.find({ _id: { $in: [...new Set(registered.map(({ account }) => account.userId))] } })

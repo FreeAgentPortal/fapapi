@@ -145,12 +145,12 @@ export class EventHandler extends CRUDHandler<EventDocument> {
         };
   }
 
-  async fetch(id: string): Promise<any | null> {
+  async fetchScoped(id: string, scope: object): Promise<any | null> {
     const eventRegistrationHandler = new EventRegistrationHandler();
 
     // Fetch event and all registration counts in parallel
     const [event, interestedCount, appliedCount, invitedCount, confirmedCount, waitlistedCount, declinedCount, noShowCount, attendedCount] = await Promise.all([
-      this.Schema.findById(id).lean(),
+      this.Schema.findOne({ _id: id, ...scope }).lean(),
       eventRegistrationHandler.getRegistrationCount(id, RegistrationStatus.INTERESTED),
       eventRegistrationHandler.getRegistrationCount(id, RegistrationStatus.APPLIED),
       eventRegistrationHandler.getRegistrationCount(id, RegistrationStatus.INVITED),

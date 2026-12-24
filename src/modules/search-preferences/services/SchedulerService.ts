@@ -1,3 +1,4 @@
+import { searchOwner } from './SearchPreference.service';
 import { Request, Response } from 'express';
 import { ReportSchedulerCron } from '../cron/ReportScheduler.cron';
 import { SchedulerHandler } from '../handlers/Scheduler.handler';
@@ -72,7 +73,8 @@ export class SchedulerService {
       console.info(`[SchedulerService] Manual trigger for specific report requested: ${preferenceId}`);
 
       // Verify the search preference exists
-      const searchPreference = await SearchPreferences.findById(preferenceId);
+      const filter = { _id: preferenceId, ...searchOwner(req as AuthenticatedRequest) };
+      const searchPreference = await SearchPreferences.findOne(filter);
       if (!searchPreference) {
         return res.status(404).json({
           success: false,
@@ -85,7 +87,7 @@ export class SchedulerService {
       console.info('[SchedulerService] Report generated successfully', reportData);
 
       // Update the dateLastRan
-      await SearchPreferences.findByIdAndUpdate(preferenceId, { dateLastRan: new Date() }, { new: true });
+      await SearchPreferences.findOneAndUpdate(filter, { dateLastRan: new Date() }, { new: true });
 
       return res.status(200).json({
         success: true,

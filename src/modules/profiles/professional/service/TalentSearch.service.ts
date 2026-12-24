@@ -28,7 +28,7 @@ export default class TalentSearchService {
     const team = await TeamModel.exists({
       _id: teamId,
       isActive: { $ne: false },
-      'linkedUsers.user': userId,
+      ...(user.supportTeamId === String(teamId) ? {} : { 'linkedUsers.user': userId }),
     });
 
     if (!team) {

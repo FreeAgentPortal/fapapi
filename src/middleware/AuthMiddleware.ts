@@ -17,6 +17,7 @@ export class AuthMiddleware {
    * @returns {void}
    */
   static protect = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (req.imposter) return next();
     const authHeader = req.headers.authorization;
     // logger.debug({ authHeader }, '[AuthMiddleware] Authorization header received.');
     if (!authHeader) {
@@ -40,6 +41,7 @@ export class AuthMiddleware {
       const token = req.headers.authorization!.split(' ')[1];
       const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as JwtPayload;
       //  logger.debug({ decoded }, '[AuthMiddleware] JWT decoded successfully.');
+      req.personalLogin = typeof decoded.personalLogin === 'boolean' ? decoded.personalLogin : undefined;
       req.user = await User.findById(decoded.userId).select('-password');
       if (!req.user || req.user.isActive === false || req.user.pendingRemoval) {
         // logger.debug({ decoded }, '[AuthMiddleware] User not found for JWT.');

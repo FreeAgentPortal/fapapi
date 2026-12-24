@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 // modules/scout/routes/index.ts
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
@@ -15,6 +16,7 @@ router.get('/health', (req, res) => {
 
 // Main search preferences CRUD routes
 router.use(AuthMiddleware.protect);
+const team = teamRoutes(router);
 router.route('/portfolio').get(portfolios.draft).patch(portfolios.edit);
 router.post('/portfolio/items', portfolios.addItem);
 router.route('/portfolio/items/:itemId').put(portfolios.replaceItem).delete(portfolios.removeItem);
@@ -30,8 +32,9 @@ router.route('/reviews/:reviewId').get(portfolios.review).patch(portfolios.saveR
 router.route('/reviews/:reviewId/items/:itemId').get(portfolios.readItemFeedback).put(portfolios.itemFeedback);
 router.post('/reviews/:reviewId/decline', portfolios.decline);
 router.post('/reviews/:reviewId/report', portfolios.report);
+team.get('/team/athletes/:athleteId/reports', reports.listForTeam);
 router.route('/').get(reports.list).post(reports.create);
 router.route('/:id').get(reports.get).put(reports.update).delete(reports.remove);
-router.post('/:id/handle', reports.decide);
+router.post('/:id/handle', reports.decide); 
 
 export default router;

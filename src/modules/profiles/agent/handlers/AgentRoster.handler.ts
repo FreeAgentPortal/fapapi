@@ -99,6 +99,11 @@ export class AgentRosterHandler {
       return invitation;
     }
 
+    // The pending invitation already occupies a seat. Check that it is still covered before activation.
+    if (!(await AgentSeatManager.hasActiveRosterSeat(invitation.agentProfile.toString()))) {
+      throw new ErrorUtil('The agent no longer has an active seat for this invitation.', 409);
+    }
+
     const [athlete, agentProfile] = await Promise.all([AthleteModel.findById(athleteProfileId), AgentProfileModel.findById(invitation.agentProfile)]);
     if (!athlete || !agentProfile) {
       throw new ErrorUtil('Unable to resolve the athlete or agent for this invitation.', 404);

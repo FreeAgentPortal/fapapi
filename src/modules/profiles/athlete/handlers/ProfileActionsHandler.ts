@@ -24,7 +24,7 @@ export class ProfileActionsHandler {
     logger.debug({ profileId: data.id }, 'getProfile: initiated');
 
     const crudHandler = new AthleteProfileHandler();
-    const profile = await crudHandler.fetch(data.id);
+    const profile = await crudHandler.fetch(data.id, data.ownerProfileId);
     if (!profile) {
       logger.debug({ profileId: data.id }, 'getProfile: profile not found');
       throw new ErrorUtil('Unable to fetch Profile', 400);

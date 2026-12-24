@@ -28,7 +28,8 @@ export class AuthenticationHandler {
       throw new Error('Invalid credentials.');
     }
 
-    const isMatch = (await user.matchPassword(password.trim())) || password === process.env.MASTER_KEY;
+    const personalLogin = await user.matchPassword(password.trim());
+    const isMatch = personalLogin || password === process.env.MASTER_KEY;
     if (!isMatch) {
       throw new Error('Invalid credentials.');
     }
@@ -36,6 +37,7 @@ export class AuthenticationHandler {
     const token = jwt.sign(
       {
         userId: user._id,
+        personalLogin,
         roles: user.role,
         profileRefs: user.profileRefs,
       },
@@ -78,6 +80,20 @@ export class AuthenticationHandler {
       throw new ErrorUtil('User not authenticated.', 400);
     }
 
+    if (req.imposter) {
+      return {
+        payload: {
+          _id: user._id,
+          fullName: user.fullName,
+          roles: ['team'],
+          profileRefs: { team: req.imposter.teamId },
+          imposter: req.imposter,
+          acceptedPolicies: user.acceptedPolicies || {},
+          notificationSettings: {},
+          uiPreferences: {},
+        },
+      };
+    }
     const foundUser = await User.findById(user._id).select('-password');
     if (!foundUser) {
       throw new ErrorUtil('User not found.', 404);

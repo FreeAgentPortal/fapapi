@@ -88,7 +88,8 @@ export class InterestService {
         this.getProfileId(req, 'team'),
         req.user._id.toString(),
         this.pagination(req),
-        typeof req.query.status === 'string' ? req.query.status : undefined
+        typeof req.query.status === 'string' ? req.query.status : undefined,
+        req.imposter?.teamId
       );
       return res.status(200).json({ success: true, payload: result.entries, metadata: result.metadata });
     } catch (err) {
@@ -98,7 +99,7 @@ export class InterestService {
 
   public getTeamInterest = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
-      const interest = await this.handler.getTeamInterest(req.params.interestId, this.getProfileId(req, 'team'), req.user._id.toString());
+      const interest = await this.handler.getTeamInterest(req.params.interestId, this.getProfileId(req, 'team'), req.user._id.toString(), req.imposter?.teamId);
       return res.status(200).json({ success: true, payload: interest });
     } catch (err) {
       return this.handleError(err, req, res);
@@ -116,7 +117,7 @@ export class InterestService {
 
   public dismiss = asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
-      const interest = await this.handler.dismiss(req.params.interestId, this.getProfileId(req, 'team'), req.user._id.toString());
+      const interest = await this.handler.dismiss(req.params.interestId, this.getProfileId(req, 'team'), req.user._id.toString(), req.imposter?.teamId);
       return res.status(200).json({ success: true, payload: interest });
     } catch (err) {
       return this.handleError(err, req, res);
@@ -129,6 +130,7 @@ export class InterestService {
         interestId: req.params.interestId,
         teamId: this.getProfileId(req, 'team'),
         userId: req.user._id.toString(),
+        ...(req.imposter && { supportTeamId: req.imposter.teamId }),
         message: req.body?.message,
       });
 

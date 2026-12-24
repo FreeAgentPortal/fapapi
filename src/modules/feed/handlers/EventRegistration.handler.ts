@@ -100,8 +100,11 @@ export class EventRegistrationHandler extends CRUDHandler<EventRegistrationDocum
   /**
    * Update registration status (for event organizers)
    */
-  async updateRegistrationStatus(registrantId: string, newStatus: RegistrationStatus): Promise<EventRegistrationDocument | null> {
-    const registration = await EventRegistrationModel.findOneAndUpdate({ 'profile.id': registrantId }, { status: newStatus }, { new: true });
+  async updateRegistrationStatus(teamId: string, eventId: string, registrantId: string, newStatus: RegistrationStatus): Promise<EventRegistrationDocument | null> {
+    if (!await EventModel.exists({ _id: eventId, teamProfileId: teamId })) return null;
+    const registration = await EventRegistrationModel.findOneAndUpdate(
+      { eventId, 'profileId.id': registrantId }, { status: newStatus }, { new: true, runValidators: true }
+    );
 
     return registration;
   }

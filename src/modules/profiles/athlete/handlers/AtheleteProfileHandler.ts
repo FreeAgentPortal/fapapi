@@ -5,12 +5,48 @@ import mongoose from 'mongoose';
 import { CRUDHandler, PaginationOptions } from '../../../../utils/baseCRUD';
 import { BillingValidator } from '../../../../utils/billingValidation';
 
+const citizenshipFields = ['citizenships', 'dualCitizenship', 'hasPassport'] as const;
+
+export function hasCitizenshipFields(input: object) {
+  return Object.keys(input).some(key => citizenshipFields.some(field => key === field || key.startsWith(field + '.')));
+}
+
+// Country codes offered by the player citizenship picker, including XK for Kosovo.
+const countryCodes = new Set(
+  ('AD AE AF AG AL AM AO AR AT AU AZ BA BB BD BE BF BG BH BI BJ BN BO BR BS BT BW BY BZ ' +
+    'CA CD CF CG CH CI CL CM CN CO CR CU CV CY CZ DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FM FR ' +
+    'GA GB GD GE GH GM GN GQ GR GT GW GY HN HR HT HU ID IE IL IN IQ IR IS IT JM JO JP KE KG KH KI KM KN KP KR KW KZ ' +
+    'LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MM MN MR MT MU MV MW MX MY MZ NA NE NG NI NL NO NP NR NZ ' +
+    'OM PA PE PG PH PK PL PS PT PW PY QA RO RS RU RW SA SB SC SD SE SG SI SK SL SM SN SO SR SS ST SV SY SZ ' +
+    'TD TG TH TJ TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VN VU WS XK YE ZA ZM ZW').split(' ')
+);
+
+function validateCitizenship(data: Partial<IAthlete>) {
+  if (Object.keys(data).some(key => citizenshipFields.some(field => key.startsWith(field + '.')))) {
+    throw new ErrorUtil('Update citizenship and passport fields as whole values.', 422);
+  }
+  const { citizenships, dualCitizenship, hasPassport } = data;
+  if (hasPassport !== undefined && typeof hasPassport !== 'boolean') {
+    throw new ErrorUtil('Passport status must be a boolean.', 422);
+  }
+  if (citizenships === undefined && dualCitizenship === undefined) return;
+  if (!Array.isArray(citizenships) || !citizenships.length || citizenships.some(code => !countryCodes.has(code))) {
+    throw new ErrorUtil('Select valid countries of citizenship.', 422);
+  }
+  if (new Set(citizenships).size !== citizenships.length || dualCitizenship !== (citizenships.length > 1)) {
+    throw new ErrorUtil('Select one distinct country for each citizenship.', 422);
+  }
+}
+
 export interface AthleteProfileInput {
   fullName: string;
   contactNumber?: string;
   email?: string;
   hometown?: string;
   birthdate?: Date;
+  citizenships?: string[];
+  dualCitizenship?: boolean;
+  hasPassport?: boolean;
   measurements?: Map<string, string>;
   metrics?: Map<string, number>;
   college?: string;
@@ -40,6 +76,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
    */
   async beforeCreate(data: IAthlete): Promise<void> {
     delete data.isTestAccount;
+    validateCitizenship(data);
     const existing = await this.Schema.findOne({ userId: data.userId });
     if (existing) {
       throw new ErrorUtil('Athlete profile already exists for this user.', 400);
@@ -49,6 +86,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
   async beforeUpdate(_id: string, data: Partial<IAthlete>): Promise<void> {
     // Only the dedicated admin action can change search visibility.
     delete data.isTestAccount;
+    validateCitizenship(data);
   }
 
   async getProfile(data: any): Promise<IAthlete> {
@@ -66,12 +104,13 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
     } as any as IAthlete;
   }
 
-  async fetch(id: string): Promise<any | null> {
+  async fetch(id: string, ownerProfileId?: string): Promise<any | null> {
     const [result] = await this.Schema.aggregate([
       {
         $match: { _id: new mongoose.Types.ObjectId(id) },
       },
-
+      // Aggregations bypass the schema's select exclusions.
+      ...(id === ownerProfileId ? [] : [{ $unset: [...citizenshipFields] }]),
       {
         // find all subscriptions for the athlete,
         // each subscription will have a subscriber.profileId which is the athlete's profileId
@@ -101,13 +140,52 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
     ]);
     return result;
   }
+
+  async fetchAll(options: PaginationOptions) {
+    const pages = await super.fetchAll(options);
+    for (const page of pages) {
+      for (const athlete of page.entries) {
+        for (const field of citizenshipFields) delete athlete[field];
+      }
+    }
+    return pages;
+  }
 }
 
 export class PublicAthleteDirectoryHandler extends AthleteProfileHandler {
   async fetchAll(options: PaginationOptions) {
+    if ([...options.filters, ...options.query, options.sort].some(hasCitizenshipFields)) {
+      throw new ErrorUtil('Cannot search by private profile fields.', 400);
+    }
     return super.fetchAll({
       ...options,
       filters: [...options.filters, { isTestAccount: { $ne: true } }],
     });
+  }
+}
+
+// Only mounted behind the active team membership check.
+export class TeamAthleteDirectoryHandler extends CRUDHandler<IAthlete> {
+  constructor() {
+    super(AthleteModel);
+  }
+
+  async fetchAll(options: PaginationOptions) {
+    const pages = await super.fetchAll({
+      ...options,
+      filters: [...options.filters, { isActive: true, isTestAccount: { $ne: true } }],
+    });
+    // Passport status belongs on the individual athlete's overview.
+    for (const page of pages) {
+      for (const athlete of page.entries) delete athlete.hasPassport;
+    }
+    return pages;
+  }
+
+  async fetch(id: string) {
+    if (!mongoose.isObjectIdOrHexString(id)) throw new ErrorUtil('Invalid athlete ID.', 400);
+    return this.Schema.findOne({ _id: id, isActive: true, isTestAccount: { $ne: true } })
+      .select('_id citizenships dualCitizenship hasPassport')
+      .lean();
   }
 }

@@ -139,9 +139,17 @@ export class AdminProfileHandler extends CRUDHandler<AdminType> {
     }
   }
 
+  protected async afterUpdate(doc: AdminType | null): Promise<void> {
+    if (!doc || doc.permissions.includes('imposter.teams')) return;
+    const { revokeAdminSessions } = await import('../../../auth/imposter/sessions');
+    await revokeAdminSessions(String(doc._id));
+  }
+
   protected async afterDelete(doc: AdminType | null): Promise<void> {
     // now that we've removed the admin profile, we need to remove the reference from the user
     if (doc) {
+      const { revokeAdminSessions } = await import('../../../auth/imposter/sessions');
+      await revokeAdminSessions(String(doc._id));
       const user = await mongoose.model('User').findById(doc.user);
       if (user) {
         user.profileRefs.admin = undefined; // Remove admin profile reference

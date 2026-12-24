@@ -27,11 +27,7 @@ export class AgentConversationService {
       }
     } else {
       const team = await TeamModel.findById(recipientId).lean();
-      if (
-        !team
-        // || team.isActive === false
-      )
-        throw new ErrorUtil('Team profile not found.', 404);
+      if (!team || team.isTestAccount) throw new ErrorUtil('Team profile not found.', 404);
     }
 
     const directKey = ['agent', new Types.ObjectId(agentId).toHexString(), role, new Types.ObjectId(recipientId).toHexString()].join(':');

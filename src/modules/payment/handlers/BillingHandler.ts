@@ -11,6 +11,7 @@ import SmartRetriesService from '../services/SmartRetriesService';
 import { eventBus } from '../../../lib/eventBus';
 import PlanSchema from '../../auth/model/PlanSchema';
 import { RoleRegistry } from '../../auth/utils/RoleRegistry';
+import { AgentSeatManager } from '../../profiles/agent/utils/AgentSeatManager';
 import logger from '../../../utils/logger';
 import {
   applyBillingPlanSnapshot,
@@ -54,7 +55,7 @@ export class BillingHandler {
       const billingCount = await BillingAccount.countDocuments({ profileId: id });
       this.logUpdateVault(operationId, 'billing_lookup_count', { profileId: id, billingCount });
 
-      const billing = await BillingAccount.findOne({ profileId: id }).sort({ updatedAt: -1, createdAt: -1 }).populate('payor profileId');
+      const billing = await BillingAccount.findOne({ profileId: id }).sort({ updatedAt: -1, createdAt: -1 }).populate('payor');
       this.logUpdateVault(operationId, 'billing_lookup_result', {
         profileId: id,
         found: Boolean(billing),
@@ -125,6 +126,9 @@ export class BillingHandler {
       const subscriptionStartPolicy = roleMeta.subscriptionStart;
       const billingIsYearly = billingCycle === 'yearly';
       const billingSnapshot = this.buildPlanSnapshot(plan, billing.profileType, billingIsYearly);
+      if (billing.profileType === 'agent' && previousPlanId !== selectedPlanId) {
+        await this.assertAgentRosterFits(billing.profileId.toString(), billingSnapshot);
+      }
       const isFree = Number(plan?.price ?? 0) <= 0;
       const isInitialPlanActivation = !previousPlanId;
       const isRetryableInitialCharge = ['pending', 'failed'].includes(billing.initialSubscriptionChargeStatus ?? '');
@@ -399,7 +403,8 @@ export class BillingHandler {
       throw new ErrorUtil('Selected plan not provided', 400);
     }
 
-    const billing = await BillingAccount.findOne({ profileId: id }).populate('payor profileId plan');
+    // profileId references the athlete collection even for agents. Keep the original ID.
+    const billing = await BillingAccount.findOne({ profileId: id }).populate('payor plan');
     if (!billing) {
       throw new ErrorUtil('Could not find billing information', 404);
     }
@@ -457,6 +462,10 @@ export class BillingHandler {
       };
     }
 
+    // Only immediate swaps must fit today. Scheduled downgrades are checked at renewal.
+    if (billing.profileType === 'agent') {
+      await this.assertAgentRosterFits(billing.profileId.toString(), targetSnapshot);
+    }
     let chargedAmountCents = 0;
     if (changeType === 'upgrade') {
       const nextBillingDate = this.requireFutureNextBillingDate(billing, 'Cannot prorate an upgrade without a valid future billing date');
@@ -761,6 +770,11 @@ export class BillingHandler {
     return buildBillingPlanSnapshot(plan, entitlements, isYearly);
   }
 
+  private async assertAgentRosterFits(profileId: string, target: BillingPlanSnapshot): Promise<void> {
+    const conflict = await AgentSeatManager.getPlanChangeConflict(profileId, target.entitlements.agentSeats ?? 0);
+    if (conflict) throw new ErrorUtil(conflict, 409);
+  }
+
   private resolvePlanChangeType(currentAmount: number, targetAmount: number): BillingPlanChangeType {
     if (targetAmount > currentAmount) {
       return 'upgrade';
@@ -775,7 +789,7 @@ export class BillingHandler {
 
   private async loadBillingForOwnerAction(req: AuthenticatedRequest) {
     const { id } = req.params;
-    const billing = await BillingAccount.findOne({ profileId: id }).populate('payor profileId plan');
+    const billing = await BillingAccount.findOne({ profileId: id }).populate('payor plan');
     if (!billing) {
       throw new ErrorUtil('Could not find billing information', 404);
     }
@@ -940,7 +954,7 @@ export class BillingHandler {
     }
 
     const agentSeats = plan?.entitlements?.agentSeats;
-    if (!Number.isInteger(agentSeats) || agentSeats < 0) {
+    if (!Number.isSafeInteger(agentSeats) || agentSeats < 0) {
       throw new ErrorUtil('Selected agent plan is missing a valid seat entitlement', 400);
     }
 

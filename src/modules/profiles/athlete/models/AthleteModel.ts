@@ -26,6 +26,9 @@ export interface IAthlete extends Document {
     team: string; // Team name or ID
   };
   birthdate?: Date;
+  citizenships?: string[]; // Primary country code first, followed by additional citizenships.
+  dualCitizenship?: boolean;
+  hasPassport?: boolean;
   measurements?: Map<string, string | number>; // e.g., "height": "6'1\""
   metrics?: Map<string, number>; // e.g., "dash40": 4.42
   college?: string;
@@ -83,6 +86,9 @@ const AthleteSchema = new Schema<IAthlete>(
       country: { type: String },
     },
     birthdate: { type: Date },
+    citizenships: { type: [String], default: undefined, select: false },
+    dualCitizenship: { type: Boolean, select: false },
+    hasPassport: { type: Boolean, select: false },
     measurements: {
       type: Map,
       of: Schema.Types.Mixed,

@@ -62,6 +62,7 @@ export class UnreadMessageAlertHandler {
 
           const [recipient, team] = await Promise.all([this.resolveRecipient(message.receiver.role, message.receiver.profile), TeamModel.findById(message.sender.profile).lean()]);
 
+          if (team?.isTestAccount) continue;
           if (!recipient || !team) {
             console.warn(`[UnreadMessageAlert] Recipient or Team not found for message ${message._id}`);
             errors++;
@@ -278,6 +279,7 @@ export class UnreadMessageAlertHandler {
 
       const [recipient, team] = await Promise.all([this.resolveRecipient(message.receiver.role, message.receiver.profile), TeamModel.findById(message.sender.profile).lean()]);
 
+      if (team?.isTestAccount) return;
       if (!recipient || !team) {
         throw new Error('Recipient or Team not found');
       }

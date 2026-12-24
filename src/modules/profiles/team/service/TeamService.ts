@@ -1,5 +1,7 @@
-import { Request, Response } from 'express';
-import TeamProfileHandler from '../handlers/ProfileHandler';
+import Team from '../model/TeamModel';
+import { supportAction } from '../../../auth/imposter/audit';
+import { NextFunction, Request, Response } from 'express';
+import { ManagedTeamDirectoryHandler, PublicTeamDirectoryHandler } from '../handlers/ProfileHandler';
 import { eventBus } from '../../../../lib/eventBus';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import AuthenticationHandler from '../handlers/AuthenticationHandler';
@@ -9,18 +11,68 @@ import asyncHandler from '../../../../middleware/asyncHandler';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import { ModelMap } from '../../../../utils/ModelMap';
 
+const directoryQueryKeys = ['name', 'description', 'tags'];
+
+export class PublicTeamDirectoryService extends CRUDService {
+  constructor() {
+    super(PublicTeamDirectoryHandler);
+    this.queryKeys = directoryQueryKeys;
+  }
+}
+
 export default class TeamService extends CRUDService {
+  public requireSelectedTeam = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (req.imposter && req.params.id !== req.imposter.teamId) throw new ErrorUtil('Outside the selected team.', 403);
+    next();
+  });
+
+  // Profile edits and their history entry commit together. Other requests
+  // continue to the standard updateResource handler.
+  public updateSupportProfile = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const context = req.imposter;
+    if (!context) return next();
+    const record = supportAction(req, context);
+    const changes = { ...req.body };
+    for (const key of ['_id', 'id', 'linkedUsers', 'isTestAccount', 'isActive', 'claimToken', 'claimTokenExpiresAt', 'createdAt', 'updatedAt', '__v']) delete changes[key];
+    const updated = await Team.db.transaction(async session => {
+      const result = await Team.findOneAndUpdate({ _id: context.teamId, isActive: { $ne: false } },
+        { $set: changes }, { new: true, runValidators: true, session });
+      if (!result) throw new ErrorUtil('Team unavailable.', 404);
+      record.fields = Object.keys(changes);
+      record.outcome = 'success';
+      await record.save({ session });
+      return result;
+    });
+    return res.json({ success: true, payload: { _id: updated._id } });
+  });
+
   private modelMap: Record<string, any>;
   constructor(private readonly authHandler: AuthenticationHandler = new AuthenticationHandler()) {
-    super(TeamProfileHandler);
+    super(ManagedTeamDirectoryHandler);
     this.requiresAuth = {
       updateResource: true,
       create: true,
       validateToken: true,
     };
-    this.queryKeys = ['name', 'description', 'tags'];
+    this.queryKeys = directoryQueryKeys;
     this.modelMap = ModelMap;
   }
+
+  public setTestAccount = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const payload = await this.handler.setTestAccount(req.params.id, req.body?.isTestAccount);
+      return res.status(200).json({ success: true, payload });
+    } catch (err) {
+      return error(err, req, res);
+    }
+  });
+
+  public getLinkedProfile = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    // Other profiles use the public visibility rules, even on the legacy authenticated route.
+    if (String(req.user.profileRefs?.team) !== req.params.id) return next();
+    return this.getResource(req, res);
+  });
+
   public checkResource = async (req: Request, res: Response): Promise<Response> => {
     try {
       const exists = await this.authHandler.checkResourceExists(req);
@@ -85,6 +137,15 @@ export default class TeamService extends CRUDService {
       return res.status(200).json({ valid: isValid });
     } catch (err) {
       console.error('Error validating token:', err);
+      return error(err, req, res);
+    }
+  });
+
+  public removeTeamMember = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      await this.handler.detach(req.params.id, req.params.userId);
+      return res.status(200).json({ success: true, message: 'Team member removed.' });
+    } catch (err) {
       return error(err, req, res);
     }
   });

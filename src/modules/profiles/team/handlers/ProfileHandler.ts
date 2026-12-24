@@ -1,7 +1,7 @@
 import User from '../../../auth/model/User';
 import TeamModel, { ITeamProfile } from '../model/TeamModel';
-import { CRUDHandler } from '../../../../utils/baseCRUD';
-import { Types } from 'mongoose';
+import { CRUDHandler, PaginationOptions } from '../../../../utils/baseCRUD';
+import { isObjectIdOrHexString, Types } from 'mongoose';
 import { ModelMap } from '../../../../utils/ModelMap';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
 import { IAthlete } from '../../athlete/models/AthleteModel';
@@ -13,6 +13,30 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
   constructor() {
     super(TeamModel);
     this.modelMap = ModelMap;
+  }
+
+  protected async beforeCreate(data: Partial<ITeamProfile>): Promise<void> {
+    delete data.isTestAccount;
+  }
+
+  protected async beforeUpdate(_id: string, data: Partial<ITeamProfile>): Promise<void> {
+    delete data.isTestAccount;
+    // A stale profile form must not restore a removed membership or bypass member management.
+    for (const key of Object.keys(data)) {
+      if (key === 'linkedUsers' || key.startsWith('linkedUsers.')) Reflect.deleteProperty(data, key);
+    }
+  }
+
+  async setTestAccount(id: string | undefined, isTestAccount: unknown): Promise<ITeamProfile> {
+    if (!isObjectIdOrHexString(id)) throw new ErrorUtil('Invalid team profile ID', 400);
+    if (typeof isTestAccount !== 'boolean') throw new ErrorUtil('isTestAccount must be a boolean', 400);
+    const team = await this.Schema.findByIdAndUpdate(
+      id,
+      { $set: { isTestAccount } },
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!team) throw new ErrorUtil('Team profile not found', 404);
+    return team;
   }
 
   async create(data: any): Promise<ITeamProfile> {
@@ -31,8 +55,8 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
     return profile;
   }
 
-  async fetch(id: string): Promise<any | null> {
-    return await this.Schema.findById(id)
+  async fetch(id: string, publicOnly = false): Promise<any | null> {
+    return await this.Schema.findOne({ _id: id, ...(publicOnly && { isTestAccount: { $ne: true } }) })
       .populate({
         path: 'linkedUsers.user',
         model: 'User',
@@ -90,6 +114,30 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
     });
     await this.modelMap['user'].findByIdAndUpdate(userId, {
       $set: { 'profileRefs.team': teamId },
+    });
+  }
+
+  async detach(teamId: string, userId: string): Promise<void> {
+    if (!isObjectIdOrHexString(teamId)) throw new ErrorUtil('Invalid team profile ID', 400);
+    if (!isObjectIdOrHexString(userId)) throw new ErrorUtil('Invalid user ID', 400);
+
+    const team = new Types.ObjectId(teamId);
+    const user = new Types.ObjectId(userId);
+    await this.Schema.db.transaction(async session => {
+      const result = await this.Schema.updateOne(
+        { _id: team, 'linkedUsers.user': user },
+        { $pull: { linkedUsers: { user } } },
+        { session }
+      );
+      if (!result.matchedCount) throw new ErrorUtil('Team membership not found', 404);
+
+      // profileRefs is Mixed. Older links store a string, newer claims can store an ObjectId.
+      // A user may already have switched to another team, which must keep its reference.
+      await User.updateOne(
+        { _id: user, 'profileRefs.team': { $in: [team, team.toHexString()] } },
+        { $unset: { 'profileRefs.team': 1 } },
+        { session }
+      );
     });
   }
 
@@ -180,5 +228,31 @@ export default class TeamProfileHandler extends CRUDHandler<ITeamProfile> {
       console.error('[TeamProfileActions] Error fetching favorited athletes:', error);
       throw new ErrorUtil('Failed to fetch favorited athletes', 500);
     }
+  }
+}
+
+export class ManagedTeamDirectoryHandler extends TeamProfileHandler {
+  async fetchAll(options: PaginationOptions) {
+    const pages = await super.fetchAll(options);
+    // Populate the current admin page in one batch, leaving public team results unchanged.
+    await this.Schema.populate(pages.flatMap(page => page.entries), {
+      path: 'linkedUsers.user',
+      select: '_id fullName firstName lastName email',
+      options: { lean: true },
+    });
+    return pages;
+  }
+}
+
+export class PublicTeamDirectoryHandler extends TeamProfileHandler {
+  async fetchAll(options: PaginationOptions) {
+    return super.fetchAll({
+      ...options,
+      filters: [...options.filters, { isTestAccount: { $ne: true } }],
+    });
+  }
+
+  async fetch(id: string) {
+    return super.fetch(id, true);
   }
 }

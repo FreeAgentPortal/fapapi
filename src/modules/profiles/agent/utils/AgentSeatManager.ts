@@ -1,7 +1,8 @@
 import BillingAccount from '../../../auth/model/BillingAccount';
 import { ClientSession } from 'mongoose';
 import { FeatureType } from '../../../auth/model/FeatureSchema';
-import { PlanType } from '../../../auth/model/PlanSchema';
+import type { PlanType } from '../../../auth/model/PlanSchema';
+import { calculatePlanCycleAmount } from '../../../payment/utils/billingPlanUtils';
 import { AgentAthleteAssignmentModel } from '../model/AgentAthleteAssignment';
 import { AgentProfileModel } from '../model/AgentProfile';
 
@@ -11,103 +12,117 @@ type SeatSource = 'profile_override' | 'billing_entitlement' | 'billing_feature'
 
 export interface AgentSeatSummary {
   seatLimit: number;
+  minimum?: number;
+  scheduledDowngrade?: {
+    seatLimit: number;
+    effectiveDate: Date;
+    currentAmount: number;
+    isYearly: boolean;
+  };
   seatsUsed: number;
   seatsAvailable: number;
   source: SeatSource;
 }
 
 export class AgentSeatManager {
-  static async getSeatSummary(agentProfileId: string, session?: ClientSession): Promise<AgentSeatSummary> {
-    const agentProfileQuery = AgentProfileModel.findById(agentProfileId).lean();
-    const seatsUsedQuery = AgentAthleteAssignmentModel.countDocuments({
+  private static validSeatCount(value?: number | null): number | null {
+    return value != null && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+
+  private static countReservedSeats(agentProfileId: string) {
+    return AgentAthleteAssignmentModel.countDocuments({
       agentProfile: agentProfileId,
       status: { $in: ['pending', 'accepted'] },
     });
+  }
+
+  static async getPlanChangeConflict(agentProfileId: string, targetSeats: number): Promise<string | null> {
+    const [agent, used] = await Promise.all([
+      AgentProfileModel.findById(agentProfileId).select('seatLimitOverride').lean(),
+      this.countReservedSeats(agentProfileId),
+    ]);
+    const limit = Math.max(targetSeats, this.validSeatCount(agent?.seatLimitOverride) ?? 0);
+    if (used <= limit) return null;
+    const excess = used - limit;
+    return `Your roster uses ${used} seats. Your new limit would be ${limit}. Free up ${excess} ${excess === 1 ? 'seat' : 'seats'} by removing athletes or canceling pending invitations before changing plans.`;
+  }
+
+  static async getSeatSettings(agentProfileId: string, session?: ClientSession) {
+    const agentProfileQuery = AgentProfileModel.findById(agentProfileId).select('seatLimitOverride isActive').lean();
     const billingAccountQuery = BillingAccount.findOne({ profileId: agentProfileId })
-      .populate('features')
-      .populate({
-        path: 'plan',
-        populate: { path: 'features' },
-      });
+      .select('status needsUpdate plan isYearly scheduledPlanChange.plan scheduledPlanChange.effectiveDate scheduledPlanChange.changeType')
+      .populate<{ plan: PlanType | null; scheduledPlanChange?: { plan?: PlanType | null; effectiveDate: Date; changeType: string } }>([
+        {
+          path: 'plan',
+          select: 'entitlements.agentSeats features name description price yearlyDiscount',
+          populate: { path: 'features', select: 'name shortDescription detailedDescription' },
+        },
+        { path: 'scheduledPlanChange.plan', select: 'entitlements.agentSeats' },
+      ]);
 
     if (session) {
       agentProfileQuery.session(session);
-      seatsUsedQuery.session(session);
       billingAccountQuery.session(session);
     }
 
-    const [agentProfile, seatsUsed, billingAccount] = session
-      ? [await agentProfileQuery, await seatsUsedQuery, await billingAccountQuery]
-      : await Promise.all([agentProfileQuery, seatsUsedQuery, billingAccountQuery]);
+    const [agent, billing] = session
+      ? [await agentProfileQuery, await billingAccountQuery]
+      : await Promise.all([agentProfileQuery, billingAccountQuery]);
 
-    const { seatLimit, source } = this.resolveSeatLimit(agentProfile, billingAccount as any);
+    const plan = this.resolvePlanLimit(billing?.plan);
+    const minimum = this.validSeatCount(agent?.seatLimitOverride);
+    const change = billing?.scheduledPlanChange;
+    const scheduledSeats = this.validSeatCount(change?.plan?.entitlements?.agentSeats);
+    const scheduledDowngrade = change?.changeType === 'downgrade' && change.effectiveDate && scheduledSeats !== null
+      ? {
+          seatLimit: Math.max(scheduledSeats, minimum ?? 0),
+          effectiveDate: change.effectiveDate,
+          currentAmount: calculatePlanCycleAmount(billing?.plan, Boolean(billing?.isYearly)),
+          isYearly: Boolean(billing?.isYearly),
+        }
+      : undefined;
+    const eligible = !!agent && agent.isActive !== false && !!billing && !billing.needsUpdate
+      && (billing.status === 'active' || billing.status === 'trialing');
+    const source: SeatSource = minimum !== null && minimum > plan.seatLimit ? 'profile_override' : plan.source;
+    return { planLimit: plan.seatLimit, minimum, eligible, source, scheduledDowngrade };
+  }
+
+  static async getSeatSummary(agentProfileId: string, session?: ClientSession): Promise<AgentSeatSummary> {
+    const seatsUsedQuery = this.countReservedSeats(agentProfileId);
+    const [settings, seatsUsed] = session
+      ? [await this.getSeatSettings(agentProfileId, session), await seatsUsedQuery.session(session)]
+      : await Promise.all([this.getSeatSettings(agentProfileId), seatsUsedQuery]);
+    const seatLimit = settings.eligible ? Math.max(settings.planLimit, settings.minimum ?? 0) : 0;
 
     return {
       seatLimit,
       seatsUsed,
       seatsAvailable: Math.max(seatLimit - seatsUsed, 0),
-      source,
+      ...(settings.minimum !== null && { minimum: settings.minimum }),
+      ...(settings.scheduledDowngrade && { scheduledDowngrade: settings.scheduledDowngrade }),
+      source: settings.source,
     };
   }
 
   static async hasActiveRosterSeat(agentProfileId: string, session?: ClientSession): Promise<boolean> {
-    const agentProfileQuery = AgentProfileModel.findById(agentProfileId).select('seatLimitOverride isActive').lean();
-    const billingAccountQuery = BillingAccount.findOne({ profileId: agentProfileId }).select('status').lean();
-    if (session) {
-      agentProfileQuery.session(session);
-      billingAccountQuery.session(session);
-    }
-
-    const [summary, agentProfile, billingAccount] = session
-      ? [
-          await this.getSeatSummary(agentProfileId, session),
-          await agentProfileQuery,
-          await billingAccountQuery,
-        ]
-      : await Promise.all([
-          this.getSeatSummary(agentProfileId),
-          agentProfileQuery,
-          billingAccountQuery,
-        ]);
-
-    if (!agentProfile || agentProfile.isActive === false || summary.seatLimit <= 0 || summary.seatsUsed > summary.seatLimit) {
-      return false;
-    }
-
-    if (typeof agentProfile.seatLimitOverride === 'number') {
-      return true;
-    }
-
-    return billingAccount?.status === 'active' || billingAccount?.status === 'trialing';
+    const summary = await this.getSeatSummary(agentProfileId, session);
+    return summary.seatLimit > 0 && summary.seatsUsed <= summary.seatLimit;
   }
 
-  private static resolveSeatLimit(agentProfile: any, billingAccount: any): { seatLimit: number; source: SeatSource } {
-    if (typeof agentProfile?.seatLimitOverride === 'number') {
-      return { seatLimit: agentProfile.seatLimitOverride, source: 'profile_override' };
+  private static resolvePlanLimit(plan?: PlanType | null): { seatLimit: number; source: SeatSource } {
+    const seats = plan?.entitlements?.agentSeats;
+    if (seats != null) {
+      return { seatLimit: this.validSeatCount(seats) ?? 0, source: 'billing_entitlement' };
     }
 
-    const structuredSeatLimit = billingAccount?.entitlements?.agentSeats;
-    if (typeof structuredSeatLimit === 'number') {
-      return { seatLimit: structuredSeatLimit, source: 'billing_entitlement' };
-    }
-
-    const billingFeatures = Array.isArray(billingAccount?.features) ? billingAccount.features : [];
-    for (const feature of billingFeatures) {
+    // Only legacy plans without a numeric allowance use the current plan's text.
+    for (const feature of plan?.features ?? []) {
       const parsed = this.extractSeatLimit(feature);
       if (parsed !== null) {
         return { seatLimit: parsed, source: 'billing_feature' };
       }
     }
 
-    const planFeatures = Array.isArray((billingAccount?.plan as PlanType | undefined)?.features) ? (billingAccount?.plan as PlanType).features : [];
-    for (const feature of planFeatures) {
-      const parsed = this.extractSeatLimit(feature);
-      if (parsed !== null) {
-        return { seatLimit: parsed, source: 'billing_feature' };
-      }
-    }
-
-    const plan = billingAccount?.plan as Partial<PlanType> | undefined;
     const planValues = [plan?.name, plan?.description].filter(Boolean) as string[];
     for (const value of planValues) {
       const match = value.match(SEAT_REGEX);

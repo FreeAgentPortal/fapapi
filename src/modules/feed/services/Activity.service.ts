@@ -7,6 +7,10 @@ import error from '../../../middleware/error';
 import logger from '../../../utils/logger';
 
 export class ActivityService extends CRUDService {
+  protected resourceScope(req: AuthenticatedRequest) {
+    return req.imposter && req.method === 'DELETE' ? { actorId: 'team:' + req.imposter.teamId } : undefined;
+  }
+
   constructor() {
     super(ActivityHandler);
     this.queryKeys = ['actorId', 'summary', 'sport', 'tags', 'verb'];

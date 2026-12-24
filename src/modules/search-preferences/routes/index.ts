@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 // modules/search-preferences/routes/index.ts
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
@@ -6,12 +7,13 @@ import schedulerRoutes from './schedulerRoutes';
 import reportRoutes from './reportRoutes';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const service = new SearchPreferencesService();
 
 // Scheduler routes (includes admin and user routes)
-router.use('/scheduler', schedulerRoutes);
-router.use('/report', reportRoutes);
+team.use('/scheduler', schedulerRoutes);
+team.use('/report', reportRoutes);
 
 // Example diagnostic route
 router.get('/health', (req, res) => {
@@ -19,8 +21,10 @@ router.get('/health', (req, res) => {
 });
 
 // Main search preferences CRUD routes
-router.use(AuthMiddleware.protect);
-router.route('/').get(service.getResources).post(service.create);
+team.get('/', AuthMiddleware.protect, service.getResources);
+team.post('/', AuthMiddleware.protect, service.create);
 
-router.route('/:id').get(service.getResource).put(service.updateResource).delete(service.removeResource);
+team.get('/:id([a-fA-F0-9]{24})', AuthMiddleware.protect, service.getResource);
+team.put('/:id', AuthMiddleware.protect, service.pinOwner, service.updateResource);
+team.delete('/:id', AuthMiddleware.protect, service.removeResource);
 export default router;

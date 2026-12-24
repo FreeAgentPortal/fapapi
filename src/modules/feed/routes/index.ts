@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import SubscriptionService from '../services/SubscriptionService';
@@ -6,20 +7,19 @@ import subscriptionRouter from './subscription';
 import eventRoutes from './event';
 import activityRoutes from './activity';
 import postRoutes from './post';
-import interactionRoutes from './interaction';
 import signingRoutes from './signing';
 import { HomeFeedHandler } from '../handlers/HomeFeed.handler';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const service = new FeedService();
-router.get('/home', AuthMiddleware.protect, new HomeFeedHandler().fetch);
+team.get('/home', AuthMiddleware.protect, new HomeFeedHandler().fetch);
 
 router.use('/subscription', subscriptionRouter);
-router.use('/event', eventRoutes);
-router.use('/activity', activityRoutes);
-router.use('/post', interactionRoutes); 
-router.use('/post', postRoutes);
+team.use('/event', eventRoutes);
+team.use('/activity', activityRoutes);
+team.use('/post', postRoutes);
 router.use('/signing', signingRoutes)
 
 router.route('/health').get((req, res) => {
@@ -29,7 +29,7 @@ router.route('/health').get((req, res) => {
   });
 });
 
-router.route('/articles').get(service.fetchArticles);
+team.get('/articles', service.fetchArticles);
 
 // router.route('/').get(service.getResources);
 // router.route('/:id').get(service.getResource);

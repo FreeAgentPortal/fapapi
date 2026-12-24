@@ -24,8 +24,8 @@ export class ReportHandler extends CRUDHandler<ISearchReport> {
     super(SearchReport);
   }
 
-  async fetch(id: string): Promise<any | null> {
-    const report = await this.Schema.findById(id).lean();
+  async fetchScoped(id: string, scope: object): Promise<any | null> {
+    const report = await this.Schema.findOne({ _id: id, ...scope }).lean();
     if (!report) return null;
     await excludeTestAccounts([report]);
     return this.Schema.populate(report, [

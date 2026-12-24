@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
 import ResumeService from '../services/Resume.service';
@@ -9,6 +10,7 @@ import referenceRoutes from './references';
 import educationRoutes from './education';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const service = new ResumeService();
 
@@ -29,7 +31,8 @@ router.use('/reference', referenceRoutes);
 router.route('/').get(service.getResources);
 router.use(AuthMiddleware.protect);
 router.route('/').post(service.create);
-router.route('/:id').get(service.getResource).put(service.updateResource).delete(service.removeResource);
+team.get('/:id([a-fA-F0-9]{24})', AuthMiddleware.protect, service.getResource);
+router.route('/:id').put(service.updateResource).delete(service.removeResource);
 
 // authenticated routes
 export default router;

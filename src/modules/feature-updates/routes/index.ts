@@ -1,11 +1,13 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { FeatureUpdateHandler } from '../handlers/FeatureUpdateHandler';
 
 const router = express.Router();
+const team = teamRoutes(router);
 const handler = new FeatureUpdateHandler();
 
-router.get('/public', handler.publicConfig);
+team.get('/public', handler.publicConfig);
 
 router.use(AuthMiddleware.protect);
 router.use(AuthMiddleware.authorizeRoles(['admin']) as express.RequestHandler);
