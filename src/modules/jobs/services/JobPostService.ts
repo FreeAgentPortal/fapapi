@@ -53,7 +53,7 @@ export default class JobPostService extends CRUDService {
   public getResource = async (req: Request, res: Response): Promise<Response> => {
     try {
       const authReq = req as AuthenticatedRequest;
-      const job = await this.handler.fetch(req.params.id);
+      const job = await this.handler.fetch(req.params.id, authReq.imposter?.teamId);
 
       if (!job) {
         throw new ErrorUtil('Job post not found', 404);
@@ -66,7 +66,7 @@ export default class JobPostService extends CRUDService {
       const rawIp = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ?? (req as any).socket?.remoteAddress ?? '';
       const ip = rawIp.replace(/^::ffff:/, '');
 
-      (this.handler as JobPostHandler).recordView(String(req.params.id), userId, ip).catch(() => {});
+      if (!authReq.imposter) (this.handler as JobPostHandler).recordView(String(req.params.id), userId, ip).catch(() => {});
 
       return res.status(200).json({
         success: true,
@@ -158,7 +158,10 @@ export default class JobPostService extends CRUDService {
     }
   };
 
-  public getResources = async (req: Request, res: Response): Promise<Response> => {
+  public getTeamJobs = (req: Request, res: Response) => this.listJobs(req, res, 'team');
+  public getResources = (req: Request, res: Response) => this.listJobs(req, res, 'directory');
+
+  private async listJobs(req: Request, res: Response, audience: 'team' | 'directory'): Promise<Response> {
     try {
       const authReq = req as AuthenticatedRequest;
       const pageSize = Number(req.query?.pageLimit) || 10;
@@ -179,7 +182,7 @@ export default class JobPostService extends CRUDService {
         limit: pageSize,
       };
 
-      if (req.path === '/team/mine') {
+      if (audience === 'team') {
         options.filters.push({ team: new mongoose.Types.ObjectId(this.requireTeamProfile(authReq.user)) });
       } else if (!authReq.user?.role?.includes('admin') && !authReq.user?.permissions?.includes('admin')) {
         options.filters.push({ $or: [
@@ -212,7 +215,7 @@ export default class JobPostService extends CRUDService {
     } catch (err) {
       return error(err, req, res);
     }
-  };
+  }
 
   private requireTeamProfile(user: AuthenticatedRequest['user'] | null | undefined): string {
     if (!Array.isArray(user?.role) || !user.profileRefs?.team) {

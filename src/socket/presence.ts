@@ -114,7 +114,7 @@ export class ProfilePresence {
         socket.disconnect(true);
         continue;
       }
-      profiles.set(profileKey(access.profile), access.profile);
+      if (!socket.data.account.support) profiles.set(profileKey(access.profile), access.profile);
     }
     await this.store.synchronize([...profiles.values()]);
     if (this.closed) return;

@@ -10,9 +10,12 @@ import { UserType } from "../modules/auth/model/User";
  * @lastModified - 2023-06-11T16:21:30.000-05:00
  */
 export interface AuthenticatedRequest extends Request {
+  personalLogin?: boolean;
+  imposter?: Awaited<ReturnType<typeof import('../modules/auth/imposter/sessions').resolveSupport>>;
   // user should be of type UserType, with a token property
   user: UserType & {
     token?: string;
+    supportTeamId?: string;
     roles?: string[];
   };
   params: {

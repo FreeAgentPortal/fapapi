@@ -108,7 +108,9 @@ export class ConversationHandler {
   async sendMessage(conversationId: string, senderId: string, senderProfileId: string, senderRole: ConversationRole, content: string): Promise<IMessage> {
     logger.debug({ conversationId, senderId, senderProfileId, senderRole }, 'sendMessage: initiated');
 
-    const conversation = await ConversationModel.findById(conversationId);
+    const conversation = senderRole === 'team'
+      ? await ConversationModel.findOne({ _id: conversationId, 'participants.team': senderProfileId })
+      : await ConversationModel.findById(conversationId);
     if (!conversation) {
       logger.debug({ conversationId }, 'sendMessage: conversation not found');
       throw new ErrorUtil('Conversation not found', 404);
@@ -264,10 +266,12 @@ export class ConversationHandler {
     });
   }
 
-  async getConversation(conversationId: string) {
+  async getConversation(conversationId: string, teamId?: string) {
     logger.debug({ conversationId }, 'getConversation: initiated');
 
-    const conversation = await ConversationModel.findById(conversationId)
+    const conversation = await (teamId
+      ? ConversationModel.findOne({ _id: conversationId, 'participants.team': teamId })
+      : ConversationModel.findById(conversationId))
       .populate('participants.athlete', 'fullName profileImageUrl agent')
       .populate('participants.team', 'name logos')
       .populate('participants.agent', 'displayName agencyName email contactNumber')

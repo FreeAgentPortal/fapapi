@@ -143,7 +143,7 @@ export class ConversationService extends CRUDService {
         return res.status(400).json({ message: 'Missing required fields' });
       }
 
-      const response = await this.conversationHandler.getConversation(conversationId);
+      const response = await this.conversationHandler.getConversation(conversationId, req.imposter?.teamId);
 
       const role = req.query.role;
       const isAuthenticated =

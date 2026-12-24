@@ -12,6 +12,10 @@ import logger from '../../../utils/logger';
 export default class CommentInteractionService extends CRUDService {
   protected handler: CommentHandler;
 
+  private commentScope(req: AuthenticatedRequest) {
+    return req.imposter ? { postId: req.params.postId, 'profile.id': req.imposter.teamId, 'profile.type': 'TeamProfile' } : {};
+  }
+
   constructor() {
     super(CommentHandler);
     this.handler = new CommentHandler();
@@ -69,8 +73,10 @@ export default class CommentInteractionService extends CRUDService {
   public createComment = asyncHandler(async (req: Request, res: Response) => {
     try {
       const { postId } = req.params;
-      const { content, profileId, profileType } = req.body;
       const authReq = req as AuthenticatedRequest;
+      const { content } = req.body;
+      const profileId = authReq.imposter?.teamId ?? req.body.profileId;
+      const profileType = authReq.imposter ? 'TeamProfile' : req.body.profileType;
       const userId = authReq.user?._id;
 
       if (!userId || !profileId) {
@@ -95,7 +101,7 @@ export default class CommentInteractionService extends CRUDService {
         });
       }
 
-      const authorName = authReq.user.fullName.trim();
+      const authorName = authReq.imposter?.teamName ?? authReq.user.fullName.trim();
       const authorAvatarUrl = authReq.user.profileImageUrl || '';
 
       const comment = await this.handler.createComment({ 
@@ -148,7 +154,7 @@ export default class CommentInteractionService extends CRUDService {
         });
       }
 
-      const comment = await this.handler.updateComment(commentId, userId, content.trim());
+      const comment = await this.handler.updateComment(commentId, userId, content.trim(), this.commentScope(authReq));
 
       if (!comment) {
         return res.status(404).json({
@@ -185,7 +191,7 @@ export default class CommentInteractionService extends CRUDService {
         });
       }
 
-      const comment = await this.handler.deleteComment(commentId, userId);
+      const comment = await this.handler.deleteComment(commentId, userId, this.commentScope(authReq));
 
       if (!comment) {
         return res.status(404).json({

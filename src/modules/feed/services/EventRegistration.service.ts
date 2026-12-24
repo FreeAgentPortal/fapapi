@@ -1,4 +1,5 @@
-import { Request, Response } from 'express';
+import { EventModel } from '../model/Event.model';
+import { NextFunction, Request, Response } from 'express';
 import asyncHandler from '../../../middleware/asyncHandler';
 import error from '../../../middleware/error';
 import { CRUDService } from '../../../utils/baseCRUD';
@@ -9,6 +10,13 @@ import logger from '../../../utils/logger';
 
 export default class EventRegistrationService extends CRUDService {
   protected handler: EventRegistrationHandler;
+
+  public requireOrganizer = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (req.imposter && !await EventModel.exists({ _id: req.params.eventId, teamProfileId: req.imposter.teamId })) {
+      return res.status(403).json({ message: 'Outside the selected team.' });
+    }
+    next();
+  });
 
   constructor() {
     super(EventRegistrationHandler);
@@ -130,18 +138,20 @@ export default class EventRegistrationService extends CRUDService {
 
   /**
    * Update registration status (organizer only)
-   * PUT /events/:eventId/registration/:athleteId/status
+   * PUT /events/:eventId/registration/:registrantId/status
    */
   public updateRegistrationStatus = asyncHandler(async (req: Request, res: Response): Promise<any> => {
     try {
-      const { athleteId } = req.params;
+      const { eventId, registrantId } = req.params;
+      const teamId = (req as AuthenticatedRequest).user?.profileRefs?.team;
+      if (!teamId) return res.status(403).json({ message: 'Team access required.' });
       const { status } = req.body;
 
       if (!status) {
         return res.status(400).json({ success: false, message: 'Status is required' });
       }
 
-      const registration = await this.handler.updateRegistrationStatus(athleteId, status);
+      const registration = await this.handler.updateRegistrationStatus(teamId, eventId, registrantId, status);
 
       if (!registration) {
         return res.status(404).json({ success: false, message: 'Registration not found' });
@@ -153,7 +163,7 @@ export default class EventRegistrationService extends CRUDService {
         payload: registration,
       });
     } catch (err: any) {
-      logger.error({ err, athleteId: req.params.athleteId, status: req.body.status }, '[EventRegistrationService] Failed to update registration status.');
+      logger.error({ err, registrantId: req.params.registrantId, status: req.body.status }, '[EventRegistrationService] Failed to update registration status.');
       return res.status(400).json({ success: false, message: err.message || 'Failed to update registration status' });
     }
   });

@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
 import { RolesConfig } from '../../../../utils/RolesConfig';
@@ -7,6 +8,7 @@ import talentSearchRateLimiter from './talentSearchRateLimiter';
 import viewRoutes from './view';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const service = new ProfessionalService();
 const talentSearchHandler = new TalentSearchHandler();
@@ -17,13 +19,11 @@ router.route('/health').get((req, res) => {
   });
 });
 
-router.use('/views', viewRoutes);
+team.use('/views', viewRoutes);
 router.use(AuthMiddleware.protect);
 router.use('/profile', require('./profileRoutes').default);
 
-router
-  .route('/search')
-  .get(talentSearchHandler.authorizeTeam, talentSearchRateLimiter, talentSearchHandler.search);
+team.get('/search', AuthMiddleware.protect, talentSearchHandler.authorizeTeam, talentSearchRateLimiter, talentSearchHandler.search);
 router.route('/').post(service.create).get(AuthMiddleware.authorizeRoles(['api.read']) as any, service.getResources);
 router.route('/:id').get(service.getResource).put(service.updateResource).delete(service.removeResource);
 

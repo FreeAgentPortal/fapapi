@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
-import { isObjectIdOrHexString } from 'mongoose';
+import { isObjectIdOrHexString, Types } from 'mongoose';
 import TeamModel from '../../profiles/team/model/TeamModel';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { CRUDService } from '../../../utils/baseCRUD';
@@ -12,6 +12,20 @@ import { mapEventCreated } from '../util/activityMapper';
 import logger from '../../../utils/logger';
 
 export class EventService extends CRUDService {
+  protected resourceScope(req: AuthenticatedRequest) {
+    return req.imposter ? { teamProfileId: new Types.ObjectId(req.imposter.teamId) } : undefined;
+  }
+  protected scopedFilters = ['startsAt', 'status', 'isActive'];
+
+  public bindOrganizer = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (req.imposter) {
+      req.body = { ...req.body, teamProfileId: req.imposter.teamId };
+      if (req.method === 'POST') req.body.createdByUserId = req.imposter.actorId;
+      else delete req.body.createdByUserId;
+    }
+    next();
+  });
+
   constructor() {
     super(EventHandler);
   }
@@ -32,6 +46,8 @@ export class EventService extends CRUDService {
   public getEventsStatsByTeam = asyncHandler(async (req: AuthenticatedRequest | Request, res: Response) => {
     try {
       const teamId = req.params.teamId;
+      const support = (req as AuthenticatedRequest).imposter;
+      if (support && teamId !== support.teamId) return res.status(403).json({ message: 'Outside the selected team.' });
       const stats = await this.handler.getEventStatistics(teamId);
       res.json(stats);
     } catch (err) {

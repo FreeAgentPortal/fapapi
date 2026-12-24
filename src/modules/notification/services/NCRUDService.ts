@@ -1,10 +1,22 @@
-import { Response } from 'express';
+import Notification from '../model/Notification';
+import { Types } from 'mongoose';
+import { NextFunction, Response } from 'express';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 import { CRUDService } from '../../../utils/baseCRUD';
 import { NCRUDHandler } from '../handler/NCRUDHandler';
 
 export class NCRUDService extends CRUDService {
+  protected resourceScope(req: AuthenticatedRequest) {
+    return req.imposter ? { userTo: new Types.ObjectId(req.imposter.teamId) } : undefined;
+  }
+  protected scopedFilters = ['opened'];
+
+  public openedOnly = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (req.imposter) req.body = { opened: true };
+    next();
+  });
+
   constructor() {
     super(NCRUDHandler);
   }
@@ -21,6 +33,10 @@ export class NCRUDService extends CRUDService {
 
   public updateAll = asyncHandler(async (req: Request & AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
+      if (req.imposter) {
+        await Notification.updateMany({ userTo: req.imposter.teamId, opened: false }, { $set: { opened: true } });
+        return res.json({ success: true });
+      }
       const results = await this.handler.updateAll(req.user._id);
       return res.status(200).json({ success: true, data: results.data, message: 'All resources updated successfully.' });
     } catch (err) {

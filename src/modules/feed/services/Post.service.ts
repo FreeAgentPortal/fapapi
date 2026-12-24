@@ -1,3 +1,6 @@
+import { NextFunction, Response } from 'express';
+import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
+import asyncHandler from '../../../middleware/asyncHandler';
 import { CRUDService } from '../../../utils/baseCRUD';
 import { ActivityHandler } from '../handlers/Activity.handler';
 import { PostHandler } from '../handlers/Post.handler';
@@ -6,6 +9,20 @@ import { ActivityClient, PublishActivityInput } from '../util/ActivityClient';
 import { mapPostCreated } from '../util/mapPostCreated';
 
 export class PostService extends CRUDService {
+  protected resourceScope(req: AuthenticatedRequest) {
+    if (req.imposter && req.method !== 'GET' && req.method !== 'HEAD') {
+      return { 'profile.type': 'team', 'profile.id': req.imposter.teamId };
+    }
+  }
+
+  public bindAuthor = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (req.imposter) {
+      const { teamId, actorId } = req.imposter;
+      req.body = { ...req.body, user: actorId, userId: actorId, authorId: 'team:' + teamId, profile: { type: 'team', id: teamId } };
+    }
+    next();
+  });
+
   constructor() {
     super(PostHandler);
     this.requiresAuth = {

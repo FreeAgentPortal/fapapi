@@ -1,3 +1,4 @@
+import { teamRoutes } from '../imposter/policy';
 import { guardLoginDeletion } from '../../user/handler/AccountRemoval.handler';
 import express from 'express';
 import AuthService from '../service/AuthService';
@@ -14,6 +15,7 @@ import activityAnalyticsRoutes from './activityAnalyticsRoutes';
 import { AdminAuthService } from '../service/AdminAuth.service';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const authService = new AuthService(new AuthenticationHandler(), new PasswordRecoveryHandler(), () => new RegisterHandler());
 const adminAuthService = new AdminAuthService();
@@ -21,7 +23,7 @@ const adminAuthService = new AdminAuthService();
 router.use('/feature', featureRoutes);
 router.use('/plan', planRoutes);
 router.use('/claim', claimRoutes);
-router.use('/legal', legalRoutes);
+team.use('/legal', legalRoutes);
 router.use('/billing', billingRoutes);
 router.use('/analytics/activity', activityAnalyticsRoutes);
 
@@ -41,7 +43,7 @@ router.route('/health').get((req, res) => {
 });
 
 // authenticated routes
-router.get('/me', AuthMiddleware.protect, authService.getMe);
+team.get('/me', AuthMiddleware.protect, authService.getMe);
 
 // Admin routes - CRUD operations on user accounts
 router.use('/users', AuthMiddleware.protect);

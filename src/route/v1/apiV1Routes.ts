@@ -1,7 +1,10 @@
+import { teamRoutes } from '../../modules/auth/imposter/policy';
 import express from 'express';
+import imposterRoutes from '../../modules/auth/imposter/routes';
+import { supportAccess } from '../../modules/auth/imposter/access';
 import authRoutes from '../../modules/auth/route/authRoutes';
 import athleteRoutes from '../../modules/profiles/athlete/route/index';
-import teamRoutes from '../../modules/profiles/team/route/index';
+import teamProfileRoutes from '../../modules/profiles/team/route/index';
 import supportRoutes from '../../modules/support/routes/index';
 import paymentRoutes from '../../modules/payment/routes/index';
 import feedRoutes from '../../modules/feed/routes/index';
@@ -20,26 +23,29 @@ import featureUpdateRoutes from '../../modules/feature-updates/routes/index';
 
 const router = express.Router();
 
-router.use('/auth', authRoutes);
+router.use(supportAccess);
+const team = teamRoutes(router);
+team.use('/auth/imposter', imposterRoutes);
+team.use('/auth', authRoutes);
 router.use('/support', supportRoutes);
 router.use('/payment', paymentRoutes);
-router.use('/feed', feedRoutes);
-router.use('/upload', uploadRoutes);
-router.use('/notification', notificationRoutes);
-router.use('/profiles', profileRoutes);
-router.use('/search-preference', searchPreferencesRoutes);
+team.use('/feed', feedRoutes);
+team.use('/upload', uploadRoutes);
+team.use('/notification', notificationRoutes);
+team.use('/profiles', profileRoutes);
+team.use('/search-preference', searchPreferencesRoutes);
 router.use('/user', userRoutes);
-router.use('/scout', scoutRoutes);
-router.use('/messaging', messagingRoutes);
-router.use('/jobs', jobsRoutes);
-router.use('/interests', interestRoutes);
-router.use('/sponsors', sponsorRoutes);
-router.use('/feature-updates', featureUpdateRoutes);
+team.use('/scout', scoutRoutes);
+team.use('/messaging', messagingRoutes);
+team.use('/jobs', jobsRoutes);
+team.use('/interests', interestRoutes);
+team.use('/sponsors', sponsorRoutes);
+team.use('/feature-updates', featureUpdateRoutes);
 
 // TODO: Remove these when the new profile routes are fully integrated
 router.use('/admin', adminRoutes);
-router.use('/team', teamRoutes);
-router.use('/athlete', athleteRoutes);
+team.use('/team', teamProfileRoutes);
+team.use('/athlete', athleteRoutes);
 
 router.route('/').get((req, res) => {
   res.status(200).json({

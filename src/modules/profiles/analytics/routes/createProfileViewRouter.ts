@@ -1,3 +1,4 @@
+import { teamRoutes, passive } from '../../../auth/imposter/policy';
 import express, { NextFunction, Request, Response } from 'express';
 import { AuthMiddleware } from '../../../../middleware/AuthMiddleware';
 import { ProfileViewService } from '../service/ProfileViewService';
@@ -5,6 +6,7 @@ import { ProfileSubjectType } from '../types';
 
 export const createProfileViewRouter = (subjectType: ProfileSubjectType) => {
   const router = express.Router();
+  const team = teamRoutes(router);
   const service = new ProfileViewService(subjectType);
   const supportedServices = new Set(['team', 'athlete', 'professional', 'agent', 'admin', 'scout_profile']);
 
@@ -16,7 +18,8 @@ export const createProfileViewRouter = (subjectType: ProfileSubjectType) => {
     return next();
   };
 
-  router.route('/:id').post(validateViewerContextHeader, AuthMiddleware.protect, service.trackView).get(AuthMiddleware.protect, service.getReport);
+  team.post('/:id', validateViewerContextHeader, AuthMiddleware.protect, passive, service.trackView);
+  router.get('/:id', AuthMiddleware.protect, service.getReport);
 
   return router;
 };

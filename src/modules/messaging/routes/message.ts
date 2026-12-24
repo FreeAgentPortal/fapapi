@@ -1,11 +1,13 @@
+import { teamRoutes, passive } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { MessageService } from '../services/Message.service';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const service = new MessageService();
 
-router.route('/:id').put(service.updateResource);
+team.put('/:id', passive, service.updateResource);
 
 export default router;

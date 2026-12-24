@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware'; 
 import { ActivityService } from '../services/Activity.service';
@@ -8,9 +9,11 @@ const service = new ActivityService();
  
 
 router.use(AuthMiddleware.protect);
-router.route('/').get(service.getResources);
-router.route('/:id').get(service.getResource);
+const team = teamRoutes(router);
+team.get('/', service.getResources);
+team.get('/:id', service.getResource);
 
 router.route('/').post(service.create);
-router.route('/:id').put(service.updateResource).delete(service.removeResource); 
+router.route('/:id').put(service.updateResource);
+team.delete('/:id', service.removeResource);
 export default router;

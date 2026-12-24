@@ -6,6 +6,14 @@ const colors = require('colors');
 
 let server: ProfileServer | undefined;
 
+export function updateSupportSockets(sessionId: string, expiresAt?: Date) {
+  server?.sockets.sockets.forEach(socket => {
+    if (socket.data.account?.support?.sessionId !== sessionId) return;
+    if (expiresAt) socket.data.account.expiresAt = expiresAt.getTime();
+    else socket.disconnect(true);
+  });
+}
+
 export function disconnectAccount(userId: string) {
   server?.sockets.sockets.forEach(socket => {
     if (socket.data.account?.userId === userId) socket.disconnect(true);
@@ -45,6 +53,8 @@ export default (io: ProfileServer) => {
       presence.unsubscribe(socket);
       presence.changed();
     });
+    // Team support uses the verified profile connection, never arbitrary client rooms.
+    if (socket.data.account.support) return;
     socket.on('join', async (room: { roomId: string; user: any }) => {
       if (typeof room?.roomId !== 'string' || !room.roomId || room.roomId === PRESENCE_ROOM) return;
       await socket.join(room.roomId);

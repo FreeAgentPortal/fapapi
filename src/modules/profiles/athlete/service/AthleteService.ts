@@ -25,7 +25,7 @@ export class TeamAthleteDirectoryService extends CRUDService {
     const member = isObjectIdOrHexString(teamId) && req.user.isActive !== false && await TeamModel.exists({
       _id: teamId,
       isActive: { $ne: false },
-      'linkedUsers.user': req.user._id,
+      ...(req.user.supportTeamId === String(teamId) ? {} : { 'linkedUsers.user': req.user._id }),
     });
     if (!member) return res.status(403).json({ success: false, message: 'Active team membership required.' });
     res.set('Cache-Control', 'private, no-store');

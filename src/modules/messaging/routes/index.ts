@@ -1,3 +1,4 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { ConversationService } from '../services/Conversation.service';
@@ -9,14 +10,17 @@ const router = express.Router();
 const service = new ConversationService();
 
 router.use(AuthMiddleware.protect);
-router.use('/admin/message', service.checkTeamInbox, messageRoutes);
+const team = teamRoutes(router);
+team.use('/admin/message', service.checkTeamInbox, messageRoutes);
 router.use('/admin', adminRoutes);
 router.use('/unread-alerts', service.checkTeamInbox, unreadAlertsRoutes);
 
-router.route('/count').get(service.checkTeamInbox, service.getUnreadConversationCount);
-router.route('/').get(service.checkTeamInbox, service.getConversations).post(service.startConversation);
+team.get('/count', service.checkTeamInbox, service.getUnreadConversationCount);
+team.get('/', service.checkTeamInbox, service.getConversations);
+team.post('/', service.startConversation);
 
-router.route('/:conversationId/messages').post(service.sendMessage).get(service.checkTeamInbox, service.getConversation);
+team.post('/:conversationId/messages', service.sendMessage);
+team.get('/:conversationId/messages', service.checkTeamInbox, service.getConversation);
 
 router.route('/health').get((req, res) => {
   res.status(200).json({

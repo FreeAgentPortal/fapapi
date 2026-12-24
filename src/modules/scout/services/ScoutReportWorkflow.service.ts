@@ -63,7 +63,7 @@ export class ScoutReportWorkflowService {
       fail('Active team membership required', 403);
     }
     const athlete = new Types.ObjectId(id(athleteId));
-    const team = await TeamModel.exists({ _id: teamId, isActive: { $ne: false }, 'linkedUsers.user': userId });
+    const team = await TeamModel.exists({ _id: teamId, isActive: { $ne: false }, ...(user.supportTeamId === String(teamId) ? {} : { 'linkedUsers.user': userId }) });
     if (!team) fail('Active team membership required', 403);
 
     // Team views must stay public-only even if the same account also moderates reports.

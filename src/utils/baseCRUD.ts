@@ -2,6 +2,7 @@ import mongoose, { Model } from 'mongoose';
 import asyncHandler from '../middleware/asyncHandler';
 import { AuthenticatedRequest } from '../types/AuthenticatedRequest';
 import { Request, Response } from 'express';
+import { ErrorUtil } from '../middleware/ErrorUtil';
 import error from '../middleware/error';
 import { AdvFilters } from './advFilter/AdvFilters';
 
@@ -48,22 +49,33 @@ export class CRUDHandler<T extends mongoose.Document> {
   }
 
   async fetch(id: string): Promise<any | null> {
-    return await this.Schema.findById(id).lean();
+    return this.fetchScoped(id, {});
   }
 
-  async update(id: string, data: any): Promise<T | null> {
+  async fetchScoped(id: string, scope: object): Promise<any | null> {
+    return this.Schema.findOne({ _id: id, ...scope }).lean();
+  }
+
+  async update(id: string, data: any, scope?: object): Promise<T | null> {
     await this.beforeUpdate(id, data);
     // Wrap updates in $set for safety - ensures partial updates
     // This prevents accidental document replacement
     const updateData = { $set: data };
-    const updated = await this.Schema.findByIdAndUpdate(id, updateData, { returnDocument: 'after', runValidators: true });
+    const options = { returnDocument: 'after' as const, runValidators: true };
+    const updated = scope
+      ? await this.Schema.findOneAndUpdate({ _id: id, ...scope }, updateData, options)
+      : await this.Schema.findByIdAndUpdate(id, updateData, options);
+    if (scope && !updated) throw new ErrorUtil('Resource unavailable for this team.', 403);
     await this.afterUpdate(updated);
     return updated;
   }
 
-  async delete(id: string): Promise<{ success: boolean }> {
+  async delete(id: string, scope?: object): Promise<{ success: boolean }> {
     await this.beforeDelete(id);
-    const result = await this.Schema.findByIdAndDelete(id);
+    const result = scope
+      ? await this.Schema.findOneAndDelete({ _id: id, ...scope })
+      : await this.Schema.findByIdAndDelete(id);
+    if (scope && !result) throw new ErrorUtil('Resource unavailable for this team.', 403);
     await this.afterDelete(result);
     return { success: true };
   }
@@ -96,6 +108,13 @@ export abstract class CRUDService {
    */
   protected queryKeys: string[] = [];
 
+  // Compute server-owned predicates per request. Services are shared across tabs.
+  protected resourceScope(_req: AuthenticatedRequest): object | undefined {
+    return undefined;
+  }
+
+  protected scopedFilters: string[] = [];
+
   private isAuthRequired(method: keyof CRUDService | string): boolean {
     return this.requiresAuth[method] ?? false;
   }
@@ -127,7 +146,10 @@ export abstract class CRUDService {
     try {
       this.ensureAuthenticated(req as AuthenticatedRequest, 'getResource');
       await this.beforeFetch(req.params.id);
-      const result = await this.handler.fetch(req.params.id);
+      const scope = this.resourceScope(req as AuthenticatedRequest);
+      const result = scope
+        ? await this.handler.fetchScoped(req.params.id, scope)
+        : await this.handler.fetch(req.params.id);
       await this.afterFetch(result);
       if (!result) {
         return res.status(404).json({ message: 'Resource Not found' });
@@ -160,20 +182,21 @@ export abstract class CRUDService {
         ...(Array.isArray(filterIncludeOptions) && filterIncludeOptions.length > 0 && Object.keys(filterIncludeOptions[0]).length > 0 ? filterIncludeOptions : []), // Only include if there are filters
       ];
 
-      await this.beforeFetchAll({
-        filters: AdvFilters.filter(req.query?.filterOptions as string),
+      const scope = this.resourceScope(req as AuthenticatedRequest);
+      const rawFilters = req.query?.filterOptions as string;
+      const filters = scope
+        ? (typeof rawFilters === 'string' ? rawFilters : '').split('|')
+            .filter(filter => this.scopedFilters.includes(filter.split(';')[0])).join('|')
+        : rawFilters;
+      const options = {
+        filters: [...AdvFilters.filter(filters), ...(scope ? [scope] : [])],
         sort: AdvFilters.sort((req.query?.sortOptions as string) || '-createdAt'),
         query: orConditions,
         page,
         limit: pageSize,
-      });
-      const [result] = await this.handler.fetchAll({
-        filters: AdvFilters.filter(req.query?.filterOptions as string),
-        sort: AdvFilters.sort((req.query?.sortOptions as string) || '-createdAt'),
-        query: orConditions,
-        page,
-        limit: pageSize,
-      });
+      };
+      await this.beforeFetchAll(options);
+      const [result] = await this.handler.fetchAll(options);
       await this.afterFetchAll(result);
       return res.status(200).json({
         success: true,
@@ -195,7 +218,10 @@ export abstract class CRUDService {
     try {
       this.ensureAuthenticated(req as AuthenticatedRequest, 'updateResource');
       await this.beforeUpdate(req.params.id, req.body);
-      const result = await this.handler.update(req.params.id, req.body);
+      const scope = this.resourceScope(req as AuthenticatedRequest);
+      const result = scope
+        ? await this.handler.update(req.params.id, req.body, scope)
+        : await this.handler.update(req.params.id, req.body);
       await this.afterUpdate(result);
       return res.status(201).json({ success: true });
     } catch (err) {
@@ -207,7 +233,10 @@ export abstract class CRUDService {
     try {
       this.ensureAuthenticated(req as AuthenticatedRequest, 'removeResource');
       await this.beforeDelete(req.params.id);
-      const result = await this.handler.delete(req.params.id);
+      const scope = this.resourceScope(req as AuthenticatedRequest);
+      const result = scope
+        ? await this.handler.delete(req.params.id, scope)
+        : await this.handler.delete(req.params.id);
       await this.afterDelete(result);
       return res.status(201).json({ success: true });
     } catch (err) {

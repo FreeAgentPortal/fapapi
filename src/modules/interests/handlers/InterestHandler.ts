@@ -181,8 +181,8 @@ export class InterestHandler {
     }, {});
   }
 
-  async getTeamInterests(teamId: string, userId: string, pagination: Pagination, status?: string) {
-    await this.requireTeamAccess(teamId, userId);
+  async getTeamInterests(teamId: string, userId: string, pagination: Pagination, status?: string, supportTeamId?: string) {
+    await this.requireTeamAccess(teamId, userId, 'read', supportTeamId);
     const filter: Record<string, unknown> = { teamProfile: teamId };
     if (status) {
       if (!['sent', 'viewed', 'dismissed', 'conversation_started'].includes(status)) {
@@ -204,8 +204,8 @@ export class InterestHandler {
     return { entries, metadata: this.paginationMetadata(totalCount, pagination) };
   }
 
-  async getTeamInterest(interestId: string, teamId: string, userId: string) {
-    await this.requireTeamAccess(teamId, userId);
+  async getTeamInterest(interestId: string, teamId: string, userId: string, supportTeamId?: string) {
+    await this.requireTeamAccess(teamId, userId, 'read', supportTeamId);
     this.requireValidInterestId(interestId);
     const interest = await AthleteTeamInterestModel.findOne({ _id: interestId, teamProfile: teamId })
       .populate('athleteProfile', 'fullName profileImageUrl positions college birthPlace sport league agent isActive')
@@ -232,8 +232,8 @@ export class InterestHandler {
     return existing;
   }
 
-  async dismiss(interestId: string, teamId: string, userId: string) {
-    await this.requireTeamAccess(teamId, userId, 'write');
+  async dismiss(interestId: string, teamId: string, userId: string, supportTeamId?: string) {
+    await this.requireTeamAccess(teamId, userId, 'write', supportTeamId);
     this.requireValidInterestId(interestId);
     const interest = await AthleteTeamInterestModel.findOne({ _id: interestId, teamProfile: teamId });
     if (!interest) throw new InterestError('INTEREST_FORBIDDEN', 'Interest was not found for this team.', 404);
@@ -254,9 +254,10 @@ export class InterestHandler {
     interestId: string;
     teamId: string;
     userId: string;
+    supportTeamId?: string;
     message?: unknown;
   }): Promise<ConversationResult> {
-    await this.requireTeamAccess(input.teamId, input.userId, 'write');
+    await this.requireTeamAccess(input.teamId, input.userId, 'write', input.supportTeamId);
     this.requireValidInterestId(input.interestId);
     const interest = await AthleteTeamInterestModel.findOne({ _id: input.interestId, teamProfile: input.teamId });
     if (!interest) throw new InterestError('INTEREST_FORBIDDEN', 'Interest was not found for this team.', 404);
@@ -352,11 +353,11 @@ export class InterestHandler {
     return team;
   }
 
-  private async requireTeamAccess(teamId: string, userId: string, access: 'read' | 'write' = 'read'): Promise<ITeamProfile> {
+  private async requireTeamAccess(teamId: string, userId: string, access: 'read' | 'write' = 'read', supportTeamId?: string): Promise<ITeamProfile> {
     if (!teamId || !userId || !Types.ObjectId.isValid(teamId) || !Types.ObjectId.isValid(userId)) {
       throw new InterestError('INTEREST_FORBIDDEN', 'A linked team profile is required.', 403);
     }
-    const team = await TeamModel.findOne({ _id: teamId, 'linkedUsers.user': userId });
+    const team = await TeamModel.findOne({ _id: teamId, ...(supportTeamId === teamId ? {} : { 'linkedUsers.user': userId }) });
     if (!team) throw new InterestError('INTEREST_FORBIDDEN', 'You do not have access to this team inbox.', 403);
     if (access === 'write' && team.isTestAccount) {
       throw new InterestError('INTEREST_FORBIDDEN', 'The interest inbox is read-only for test teams.', 403);

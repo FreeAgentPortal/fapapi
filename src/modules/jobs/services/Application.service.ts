@@ -34,7 +34,10 @@ export default class ApplicationService extends CRUDService {
       const pageSize = Number(req.query?.pageLimit) || 10;
       const page = Number(req.query?.pageNumber) || 1;
       const applications = await this.handler.fetchAll({
-        filters: AdvFilters.filter(`job;${jobId}`),
+        filters: [
+            { job: new Types.ObjectId(jobId) },
+            ...(req.imposter ? [{ team: new Types.ObjectId(req.imposter.teamId) }] : []),
+          ],
         page,
         limit: pageSize,
       });

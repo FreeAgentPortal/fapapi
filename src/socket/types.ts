@@ -20,6 +20,7 @@ export interface PresenceSnapshot {
 export interface SocketAccount {
   userId: string;
   expiresAt: number;
+  support?: { sessionId: string; token: string };
 }
 
 export interface ProfileSocketData {

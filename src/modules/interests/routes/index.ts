@@ -1,3 +1,4 @@
+import { teamRoutes, passive } from '../../auth/imposter/policy';
 import express, { NextFunction, Response } from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
@@ -7,6 +8,7 @@ const router = express.Router();
 const service = new InterestService();
 
 router.use(AuthMiddleware.protect);
+const team = teamRoutes(router);
 
 const authorizeInterestReport = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   if (
@@ -23,11 +25,11 @@ router.get('/report', authorizeInterestReport as any, service.getReport);
 router.get('/quota', service.getQuota);
 router.get('/mine/status', service.getMineStatuses);
 router.get('/mine', service.getMine);
-router.get('/team', service.getTeamInbox);
-router.get('/team/:interestId', service.getTeamInterest);
-router.patch('/team/:interestId/view', service.markViewed);
-router.patch('/team/:interestId/dismiss', service.dismiss);
-router.post('/team/:interestId/conversation', service.startConversation);
+team.get('/team', service.getTeamInbox);
+team.get('/team/:interestId', service.getTeamInterest);
+team.patch('/team/:interestId/view', passive, service.markViewed);
+team.patch('/team/:interestId/dismiss', service.dismiss);
+team.post('/team/:interestId/conversation', service.startConversation);
 router.post('/', service.expressInterest);
 
 export default router;

@@ -1,10 +1,12 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 // modules/notification/routes/index.ts
 import express from 'express';
 import { NCRUDService } from '../services/NCRUDService';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import smsRoutes from './sms';
 
-const router = express.Router();
+const router = express.Router(); 
+const team = teamRoutes(router);
 
 const service = new NCRUDService();
 
@@ -15,9 +17,11 @@ router.get('/health', (req, res) => {
 router.use('/sms', smsRoutes);
 
 router.use(AuthMiddleware.protect);
-router.route('/').get(service.getResources).post(service.create);
-router.route('/:id').post(service.updateResource).put(service.updateResource);
-router.route('/update/all').post(service.updateAll);
+team.get('/', AuthMiddleware.protect, service.getResources);
+router.post('/', service.create);
+team.post('/:id([a-fA-F0-9]{24})', AuthMiddleware.protect, service.openedOnly, service.updateResource);
+team.put('/:id', AuthMiddleware.protect, service.openedOnly, service.updateResource);
+team.post('/update/all', AuthMiddleware.protect, service.updateAll);
 router.use(AuthMiddleware.authorizeRoles(['admin', 'developer']) as any);
 router.route('/').post(service.create);
 router.route('/:id').delete(service.removeResource);

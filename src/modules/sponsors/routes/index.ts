@@ -1,13 +1,15 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { SponsorService } from '../services/SponsorService';
 import { SponsorFeedHandler } from '../handlers/SponsorFeedHandler';
 
 const router = express.Router();
+const team = teamRoutes(router);
 const service = new SponsorService();
 const feed = new SponsorFeedHandler();
 
-router.get('/public', service.getVisible);
+team.get('/public', service.getVisible);
 
 router.use(AuthMiddleware.protect);
 router.post('/feed-events', feed.recordEvent);

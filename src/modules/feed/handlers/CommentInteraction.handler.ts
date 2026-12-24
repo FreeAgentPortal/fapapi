@@ -71,11 +71,12 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
   /**
    * Update a comment (only content can be updated)
    */
-  async updateComment(commentId: string, userId: string, content: string): Promise<(PostCommentDoc & Document) | null> {
+  async updateComment(commentId: string, userId: string, content: string, scope: object = {}): Promise<(PostCommentDoc & Document) | null> {
     const comment = await this.Schema.findOneAndUpdate(
       {
         _id: commentId,
-        userId: userId, // Ensure user owns the comment
+        ...scope,
+        userId,
         isDeleted: false,
       },
       {
@@ -91,11 +92,12 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
   /**
    * Soft delete a comment
    */
-  async deleteComment(commentId: string, userId: string): Promise<(PostCommentDoc & Document) | null> {
+  async deleteComment(commentId: string, userId: string, scope: object = {}): Promise<(PostCommentDoc & Document) | null> {
     const comment = await this.Schema.findOneAndUpdate(
       {
         _id: commentId,
-        userId: userId, // Ensure user owns the comment
+        ...scope,
+        userId,
         isDeleted: false,
       },
       {

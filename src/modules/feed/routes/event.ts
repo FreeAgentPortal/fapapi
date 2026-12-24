@@ -1,23 +1,25 @@
+import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import { EventService } from '../services/Event.service';
 import eventRegistrationRoutes from './eventRegistration';
 
 const router = express.Router();
+const team = teamRoutes(router);
 
 const service = new EventService();
 
 // Mount registration routes under /:eventId/registration
-router.use('/:eventId/registration', eventRegistrationRoutes);
+team.use('/:eventId/registration', eventRegistrationRoutes);
 
 // Public routes
-router.route('/').get(service.getResources);
-router.route('/:id').get(service.getResource);
+team.get('/', service.getResources);
+team.get('/:id', service.getResource);
 
 // Authenticated routes
-router.use(AuthMiddleware.protect);
-router.route('/').post(service.checkEventCreation, service.create);
-router.route('/:id').put(service.updateResource).delete(service.removeResource);
-router.route('/:teamId/stats').get(service.getEventsStatsByTeam);
+team.post('/', AuthMiddleware.protect, service.bindOrganizer, service.checkEventCreation, service.create);
+team.put('/:id', AuthMiddleware.protect, service.bindOrganizer, service.updateResource);
+team.delete('/:id', AuthMiddleware.protect, service.removeResource);
+team.get('/:teamId/stats', AuthMiddleware.protect, service.getEventsStatsByTeam);
 
 export default router;

@@ -142,9 +142,9 @@ export default class JobPostHandler extends CRUDHandler<IJobPost> {
     return archived;
   }
 
-  async fetch(id: string): Promise<any | null> {
+  async fetch(id: string, teamId?: string): Promise<any | null> {
     const [result] = await this.Schema.aggregate([
-      { $match: { _id: new mongoose.Types.ObjectId(id) } },
+      { $match: { _id: new mongoose.Types.ObjectId(id), ...(teamId && { team: new mongoose.Types.ObjectId(teamId) }) } },
       { $project: { viewers: 0 } },
       {
         $lookup: {
