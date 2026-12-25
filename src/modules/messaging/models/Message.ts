@@ -11,6 +11,7 @@ export interface IMessage extends Document {
     role: 'team' | 'athlete' | 'agent';
   };
   content: string;
+  richContent?: string;
   read: boolean;
 
   // Admin/Moderator fields
@@ -46,6 +47,7 @@ const MessageSchema = new Schema<IMessage>(
       role: { type: String, enum: ['team', 'athlete', 'agent'], required: true },
     },
     content: { type: String, required: true },
+    richContent: { type: String, maxlength: 65536 },
     read: { type: Boolean, default: false },
 
     // Admin/Moderator fields

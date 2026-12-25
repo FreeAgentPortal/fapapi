@@ -6,9 +6,10 @@ import TeamModel from '../../profiles/team/model/TeamModel';
 import { ConversationModel } from '../models/Conversation';
 import { MessageModel } from '../models/Message';
 import { getAthleteRepresentative } from '../utils/athleteRepresentation';
+import { messageBody } from '../utils/messageBody';
 
 export class RepresentativeConversationService {
-  async start(senderId: string, senderRole: 'team' | 'agent', input: { athleteId?: unknown; representativeId?: unknown; message?: unknown }) {
+  async start(senderId: string, senderRole: 'team' | 'agent', input: { athleteId?: unknown; representativeId?: unknown; message?: unknown; format?: unknown }) {
     const { athleteId, representativeId } = input;
     if (typeof athleteId !== 'string' || !Types.ObjectId.isValid(athleteId) ||
         typeof representativeId !== 'string' || !Types.ObjectId.isValid(representativeId) || !Types.ObjectId.isValid(senderId)) {
@@ -40,8 +41,7 @@ export class RepresentativeConversationService {
       : ['agent', ids[0], 'agent', ids[1]].join(':');
     const existing = await ConversationModel.findOne({ directKey });
     if (existing) return this.reuse(existing);
-    const content = typeof input.message === 'string' ? input.message.trim() : '';
-    if (!content || content.length > 2000) throw new ErrorUtil('A message between 1 and 2000 characters is required.', 400);
+    const body = messageBody(input.message, input.format, 2000);
     try {
       return await ConversationModel.db.transaction(async session => {
         const [conversation] = await ConversationModel.create([{
@@ -53,7 +53,7 @@ export class RepresentativeConversationService {
           conversation: conversation._id,
           sender: { role: senderRole, profile: senderId },
           receiver: { role: 'agent', profile: representativeId },
-          content,
+          ...body,
         }], { session });
         conversation.messages.push(newMessage._id as Types.ObjectId);
         conversation.lastMessage = newMessage._id as Types.ObjectId;
@@ -70,7 +70,7 @@ export class RepresentativeConversationService {
   }
 
   private reuse(conversation: InstanceType<typeof ConversationModel>) {
-    if (['hidden', 'deleted'].includes(conversation.status)) throw new ErrorUtil('This conversation is unavailable.', 403);
+    if (conversation.status !== 'active' || conversation.inboxState !== 'open') throw new ErrorUtil('This conversation is unavailable.', 403);
     return { conversation, newMessage: undefined, existing: true };
   }
 }

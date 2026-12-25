@@ -1,7 +1,8 @@
 import mongoose, { ClientSession, Types } from 'mongoose';
 import BillingAccount from '../../auth/model/BillingAccount';
 import { ConversationHandler } from '../../messaging/handlers/Conversation.handler';
-import { ConversationModel, IConversation } from '../../messaging/models/Conversation';
+import { messageBody } from '../../messaging/utils/messageBody';
+import { adminVisible, ConversationModel, IConversation, openThread } from '../../messaging/models/Conversation';
 import { IMessage } from '../../messaging/models/Message';
 import { AthleteModel, IAthlete } from '../../profiles/athlete/models/AthleteModel';
 import TeamModel, { ITeamProfile } from '../../profiles/team/model/TeamModel';
@@ -256,6 +257,7 @@ export class InterestHandler {
     userId: string;
     supportTeamId?: string;
     message?: unknown;
+    format?: unknown;
   }): Promise<ConversationResult> {
     await this.requireTeamAccess(input.teamId, input.userId, 'write', input.supportTeamId);
     this.requireValidInterestId(input.interestId);
@@ -265,7 +267,7 @@ export class InterestHandler {
     const existing = await ConversationModel.findOne({
       'participants.team': input.teamId,
       'participants.athlete': interest.athleteProfile,
-      status: { $ne: 'deleted' },
+      ...adminVisible, ...openThread,
     });
 
     if (existing) {
@@ -274,10 +276,21 @@ export class InterestHandler {
     }
 
     const message = typeof input.message === 'string' ? input.message.trim() : '';
+    // The Interest Inbox's "Open conversation" sends no draft. Preserve
+    // that link to read-only history when no newer open thread exists.
+    if (!message && interest.conversation) {
+      const previous = await ConversationModel.findOne({
+        _id: interest.conversation,
+        'participants.team': input.teamId,
+        'participants.athlete': interest.athleteProfile,
+        ...adminVisible,
+      });
+      if (previous) return { conversation: previous, created: false };
+    }
     if (!message) {
       throw new InterestError('INTEREST_FORBIDDEN', 'An initial message is required to start a conversation.', 400);
     }
-    if (message.length > 2000) {
+    if (input.format !== 'html' && message.length > 2000) {
       throw new InterestError('INTEREST_FORBIDDEN', 'The initial message cannot exceed 2000 characters.', 400);
     }
 
@@ -285,7 +298,7 @@ export class InterestHandler {
       input.teamId,
       interest.athleteProfile.toString(),
       input.userId,
-      message
+      input.format === 'html' ? messageBody(message, input.format, 2000) : message
     );
     await this.markConversationStarted(interest, created.conversation._id as Types.ObjectId);
     return { ...created, created: true };
