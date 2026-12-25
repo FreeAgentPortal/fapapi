@@ -7,7 +7,7 @@ import error from '../../../../middleware/error';
 import asyncHandler from '../../../../middleware/asyncHandler';
 import { AthleteProfileInput, PublicAthleteDirectoryHandler, TeamAthleteDirectoryHandler } from '../handlers/AtheleteProfileHandler';
 import { AdminAthleteDirectory } from '../handlers/AdminAthleteDirectory';
-import { IAthlete } from '../models/AthleteModel';
+import { AthleteModel, IAthlete } from '../models/AthleteModel';
 import { CRUDService } from '../../../../utils/baseCRUD';
 import { ProfileActionsHandler } from '../handlers/ProfileActionsHandler';
 import logger from '../../../../utils/logger';
@@ -22,14 +22,38 @@ export class TeamAthleteDirectoryService extends CRUDService {
 
   requireActiveTeam = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const teamId = req.user.profileRefs?.team;
-    const member = isObjectIdOrHexString(teamId) && req.user.isActive !== false && await TeamModel.exists({
+    const team = teamId && isObjectIdOrHexString(teamId) && req.user.isActive !== false && await TeamModel.findOne({
       _id: teamId,
       isActive: { $ne: false },
       ...(req.user.supportTeamId === String(teamId) ? {} : { 'linkedUsers.user': req.user._id }),
-    });
-    if (!member) return res.status(403).json({ success: false, message: 'Active team membership required.' });
+    }).select('isTestAccount').lean();
+    if (!team) return res.status(403).json({ success: false, message: 'Active team membership required.' });
+    res.locals.isTestTeam = team.isTestAccount === true;
     res.set('Cache-Control', 'private, no-store');
     next();
+  });
+
+  openContact = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: 'Invalid athlete ID.' });
+    const athlete = await AthleteModel.findOne({ _id: id, isActive: true, isTestAccount: { $ne: true } })
+      .select('userId fullName email contactNumber agent.name agent.email agent.phone agent.status agent.profile')
+      .lean();
+    if (!athlete) return res.status(404).json({ message: 'Athlete profile unavailable.' });
+
+    const { userId, agent, ...contact } = athlete;
+    if (!res.locals.isTestTeam && userId && String(userId) !== String(req.user._id)) {
+      await eventBus.publish('athlete.contact.viewed', { ownerId: userId, athleteId: athlete._id });
+    }
+    return res.json({
+      success: true,
+      payload: {
+        ...contact,
+        previewOnly: res.locals.isTestTeam,
+        linked: !!userId,
+        agent: agent?.status === 'removed' || agent?.status === 'invited' ? undefined : agent,
+      },
+    });
   });
 }
 
