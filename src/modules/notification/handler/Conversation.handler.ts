@@ -9,6 +9,7 @@ import TeamModel from '../../profiles/team/model/TeamModel';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import { AgentProfileModel } from '../../profiles/agent/model/AgentProfile';
 import logger from '../../../utils/logger';
+import { pushConfig, webPushService } from '../services/WebPush.service';
 
 export default class ConversationEventHandler {
   async messageSent(event: { message: IMessage }) {
@@ -25,6 +26,20 @@ export default class ConversationEventHandler {
     await Promise.all(receiverUsers.map((receiverUser) =>
       Notification.insertNotification(receiverUser.id, senderUser?.id, 'New message', 'You have a new message', 'message', message.id)
     ));
+    // Push only actual athlete-directed messages, not conversation creation,
+    // represented-athlete agent inboxes or test-team QA.
+    if (pushConfig() && message.receiver.role === 'athlete' && !message.read && message.status === 'active') {
+      try {
+        if (message.sender.role === 'team' && !await TeamModel.exists({
+          _id: message.sender.profile, isTestAccount: { $ne: true }, isActive: { $ne: false },
+        })) return;
+        await Promise.all(receiverUsers.map(receiver =>
+          webPushService.notifyPlayer(String(receiver._id), 'message', String(message.id), String(message.receiver.profile)),
+        ));
+      } catch {
+        logger.warn('[ConversationNotification] Player push failed; other channels unchanged.');
+      }
+    }
   }
 
   async conversationStarted(event: { conversation: IConversation }) {

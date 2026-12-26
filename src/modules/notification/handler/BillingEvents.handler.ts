@@ -3,6 +3,7 @@ import { EmailService } from '../email/EmailService';
 import { SMSService } from '../sms/SMSService';
 import Notification from '../model/Notification';
 import User from '../../auth/model/User';
+import { webPushService } from '../services/WebPush.service';
 
 export default class BillingEventHandler {
   /**
@@ -162,6 +163,7 @@ export default class BillingEventHandler {
         'payment',
         receipt._id
       );
+      if (receipt._id) await webPushService.notifyPlayer(String(userId), 'account', `payment-failure:${receipt._id}`);
       console.info(`[Notification] Payment failure in-app notification created for user ${userId}`);
     } catch (error) {
       console.error(`[Notification] Error creating payment failure notification for user ${userId}:`, error);
