@@ -1,5 +1,11 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
 
+// Account controls cannot undo an administrative restriction. Missing state
+// denotes a thread that predates participant moderation.
+export type InboxState = 'open' | 'closed' | 'archived' | 'deleted';
+export const openThread = { inboxState: { $in: ['open', null] } };
+export const adminVisible = { status: { $in: ['active', null] } };
+
 export interface IConversation extends Document {
   participants: {
     team?: Types.ObjectId;
@@ -8,6 +14,8 @@ export interface IConversation extends Document {
     agents?: Types.ObjectId[];
   };
   directKey?: string;
+  inboxState?: InboxState;
+  managedBy?: { role: 'team' | 'agent'; profile: Types.ObjectId };
   lastMessage?: Types.ObjectId;
   // Admin/Moderator fields
   status: 'active' | 'archived' | 'hidden' | 'deleted';
@@ -39,6 +47,11 @@ const ConversationSchema = new Schema<IConversation>(
       agents: { type: [{ type: Schema.Types.ObjectId, ref: 'AgentProfile' }], default: undefined },
     },
     directKey: { type: String },
+    inboxState: { type: String, enum: ['open', 'closed', 'archived', 'deleted'], default: 'open' },
+    managedBy: {
+      role: { type: String, enum: ['team', 'agent'] },
+      profile: { type: Schema.Types.ObjectId },
+    },
     lastMessage: { type: Schema.Types.ObjectId, ref: 'Message' },
     // Admin/Moderator fields
     status: {
@@ -68,7 +81,7 @@ const ConversationSchema = new Schema<IConversation>(
   { timestamps: true }
 );
 
-// Existing team/athlete records have no directKey and are unaffected.
+// Only open threads reserve a key. Legacy team threads acquire one on reopen.
 ConversationSchema.index({ directKey: 1 }, { unique: true, partialFilterExpression: { directKey: { $type: 'string' } } });
 ConversationSchema.pre('validate', function () {
   const { team, athlete, agent, agents } = this.participants;

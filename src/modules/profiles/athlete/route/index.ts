@@ -27,6 +27,7 @@ router.route('/health').get((req, res) => {
 team.get('/', service.getResources);
 team.get('/team', AuthMiddleware.protect, teamDirectory.requireActiveTeam, teamDirectory.getResources);
 team.get('/team/:id/citizenship', AuthMiddleware.protect, teamDirectory.requireActiveTeam, teamDirectory.getResource);
+router.post('/team/:id/contact', AuthMiddleware.protect, teamDirectory.requireActiveTeam, teamDirectory.openContact);
 router.get(
   '/espn-preview/:espnId',
   rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false }),

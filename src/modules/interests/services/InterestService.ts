@@ -132,6 +132,7 @@ export class InterestService {
         userId: req.user._id.toString(),
         ...(req.imposter && { supportTeamId: req.imposter.teamId }),
         message: req.body?.message,
+        format: req.body?.format,
       });
 
       if (result.created) {

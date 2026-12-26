@@ -1,5 +1,5 @@
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
-import { ConversationModel, IConversation } from '../models/Conversation';
+import { adminVisible, ConversationModel, IConversation, openThread } from '../models/Conversation';
 import { MessageModel, IMessage } from '../models/Message';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import { Types } from 'mongoose';
@@ -7,8 +7,8 @@ import TeamModel from '../../profiles/team/model/TeamModel';
 import { AgentProfileModel } from '../../profiles/agent/model/AgentProfile';
 import logger from '../../../utils/logger';
 import { getAthleteRepresentative } from '../utils/athleteRepresentation';
-
-type ConversationRole = 'team' | 'athlete' | 'agent';
+import { messageBody, MessageBody } from '../utils/messageBody';
+import { ConversationRole, participantFilter, teamAthleteKey } from '../services/ConversationState.service';
 
 type ConversationListMessage = Pick<IMessage, 'receiver' | 'read' | 'status'>;
 
@@ -18,7 +18,7 @@ type ConversationListItem = Record<string, any> & {
 };
 
 export class ConversationHandler {
-  async startConversation(teamId: string, athleteId: string, userId: string, initialMessage: string) {
+  async startConversation(teamId: string, athleteId: string, userId: string, initialMessage: string | MessageBody, directOnly = false) {
     logger.debug({ teamId, athleteId, userId }, 'startConversation: initiated');
 
     const team = await TeamModel.findById(teamId);
@@ -37,6 +37,9 @@ export class ConversationHandler {
     logger.debug({ athleteId }, 'startConversation: athlete found');
 
     const representative = getAthleteRepresentative(athlete.agent);
+    if (directOnly && (!athlete.userId || representative)) {
+      throw new ErrorUtil('Direct messaging is no longer available. Review the athlete profile before sending.', 409);
+    }
     if (representative && (representative.status !== 'active' || !representative.profile)) {
       throw new ErrorUtil('This athlete has an external representative. Contact their representative directly.', 403);
     }
@@ -44,6 +47,7 @@ export class ConversationHandler {
     logger.debug({ athleteId, activeAgentProfileId }, 'startConversation: resolved active agent');
 
     const existingConversationFilter: Record<string, any> = {
+      ...openThread,
       'participants.team': teamId,
       'participants.athlete': athleteId,
     };
@@ -69,6 +73,7 @@ export class ConversationHandler {
     }
 
     conversation = new ConversationModel({
+      directKey: teamAthleteKey(teamId, athleteId, activeAgentProfileId),
       participants: {
         team: teamId,
         athlete: athleteId,
@@ -91,33 +96,32 @@ export class ConversationHandler {
         profile: receiverProfile,
         role: receiverRole,
       },
-      content: initialMessage,
+      ...(typeof initialMessage === 'string' ? messageBody(initialMessage) : initialMessage),
     });
-
-    await newMessage.save();
-    logger.debug({ messageId: newMessage._id }, 'startConversation: initial message saved');
 
     conversation.messages.push(newMessage._id as Types.ObjectId);
     conversation.lastMessage = newMessage._id as any;
-    await conversation.save();
+    await ConversationModel.db.transaction(async session => {
+      await conversation.save({ session });
+      await newMessage.save({ session });
+    });
     logger.debug({ conversationId: conversation._id }, 'startConversation: conversation saved');
 
     return { conversation, newMessage };
   }
 
-  async sendMessage(conversationId: string, senderId: string, senderProfileId: string, senderRole: ConversationRole, content: string): Promise<IMessage> {
+  async sendMessage(conversationId: string, senderId: string, senderProfileId: string, senderRole: ConversationRole, content: string | MessageBody): Promise<IMessage> {
     logger.debug({ conversationId, senderId, senderProfileId, senderRole }, 'sendMessage: initiated');
 
-    const conversation = senderRole === 'team'
-      ? await ConversationModel.findOne({ _id: conversationId, 'participants.team': senderProfileId })
-      : await ConversationModel.findById(conversationId);
+    const scope = { _id: conversationId, ...participantFilter(senderRole, senderProfileId) };
+    const conversation = await ConversationModel.findOne(scope);
     if (!conversation) {
       logger.debug({ conversationId }, 'sendMessage: conversation not found');
       throw new ErrorUtil('Conversation not found', 404);
     }
     logger.debug({ conversationId }, 'sendMessage: conversation found');
 
-    if (['hidden', 'deleted', 'archived'].includes(conversation.status)) throw new ErrorUtil('Conversation unavailable.', 403);
+    if (conversation.status !== 'active' || conversation.inboxState !== 'open') throw new ErrorUtil('This conversation is read-only.', 403);
     const athlete = conversation.participants.athlete ? await AthleteModel.findById(conversation.participants.athlete).lean() : null;
     if (conversation.participants.athlete && (!athlete || athlete.isActive === false)) throw new ErrorUtil('Conversation unavailable.', 403);
     const athleteHasActiveAgent = !!athlete?.agent?.profile && athlete?.agent?.status === 'active';
@@ -162,59 +166,40 @@ export class ConversationHandler {
         role: senderRole,
       },
       receiver,
-      content: content,
+      ...(typeof content === 'string' ? messageBody(content) : content),
     });
 
-    await message.save();
-    logger.debug({ messageId: message._id, conversationId }, 'sendMessage: message saved');
-
-    conversation.messages.push(message._id as Types.ObjectId);
-    conversation.lastMessage = message._id as any;
-    await conversation.save();
+    // The state can change during the profile checks above. Claim the still-open
+    // thread and insert the message together, before publishing notifications.
+    await ConversationModel.db.transaction(async session => {
+      const result = await ConversationModel.updateOne(
+        { ...scope, ...adminVisible, ...openThread },
+        { $push: { messages: message._id }, $set: { lastMessage: message._id } },
+        { session }
+      );
+      if (!result.matchedCount) throw new ErrorUtil('This conversation is read-only.', 403);
+      await message.save({ session });
+    });
     logger.debug({ conversationId }, 'sendMessage: conversation updated with new message');
 
     return message;
   }
 
-  async getConversationsForUser(userId: string, profileId: string, role: ConversationRole): Promise<ConversationListItem[]> {
+  async getConversationsForUser(userId: string, profileId: string, role: ConversationRole, includeHistory = false): Promise<ConversationListItem[]> {
     logger.debug({ userId, profileId, role }, 'getConversationsForUser: initiated');
 
-    let conversations: Record<string, any>[];
-
-    if (role === 'team') {
-      logger.debug({ profileId }, 'getConversationsForUser: querying as team');
-      conversations = await ConversationModel.find({
-        'participants.team': profileId,
-        // Exclude deleted conversations, and hidden conversations
-        status: { $nin: ['hidden', 'deleted', 'archived'] },
-      })
-        .populate('participants.athlete', 'fullName profileImageUrl')
-        .populate('participants.agent', 'displayName agencyName email contactNumber')
-        .populate('lastMessage')
-        .lean();
-    } else if (role === 'agent') {
-      logger.debug({ profileId }, 'getConversationsForUser: querying as agent');
-      conversations = await ConversationModel.find({
-        $or: [{ 'participants.agent': profileId }, { 'participants.agents': profileId }],
-        status: { $nin: ['hidden', 'deleted', 'archived'] },
-      })
-        .populate('participants.team', 'name logos')
-        .populate('participants.athlete', 'fullName profileImageUrl agent')
-        .populate('participants.agents', 'displayName agencyName avatarUrl')
-        .populate('lastMessage')
-        .lean();
-    } else {
-      logger.debug({ profileId }, 'getConversationsForUser: querying as athlete (no agent)');
-      conversations = await ConversationModel.find({
-        'participants.athlete': profileId,
-        $or: [{ 'participants.agent': { $exists: false } }, { 'participants.team': { $exists: false } }],
-        status: { $nin: ['hidden', 'deleted', 'archived'] },
-      })
-        .populate('participants.team', 'name logos')
-        .populate('participants.agent', 'displayName agencyName avatarUrl')
-        .populate('lastMessage')
-        .lean();
-    }
+    // Profile contact buttons use the default (open only). The inbox opts in
+    // to history so a previous thread never intercepts a fresh start.
+    const query = ConversationModel.find({
+      ...participantFilter(role, profileId), ...adminVisible, ...(includeHistory ? {} : openThread),
+    }).select('participants inboxState status createdAt updatedAt lastMessage')
+      .populate({ path: 'lastMessage', match: adminVisible, select: '-moderationActions -richContent' });
+    if (role !== 'team') query.populate('participants.team', 'name logos');
+    // The inbox menu uses the same representation check as the thread before offering Reopen.
+    if (role !== 'athlete') query.populate('participants.athlete', role === 'agent' || includeHistory ? 'fullName profileImageUrl agent' : 'fullName profileImageUrl');
+    if (role === 'agent') query.populate('participants.agents', 'displayName agencyName avatarUrl');
+    else query.populate('participants.agent', role === 'team' ? 'displayName agencyName email contactNumber' : 'displayName agencyName avatarUrl');
+    const conversations: Record<string, any>[] = await query.lean();
 
     // The latest message may be outgoing or read while an older incoming message
     // is still unread. Use the same message filter as the navigation badge.
@@ -228,7 +213,7 @@ export class ConversationHandler {
     return conversations.map((conversation) => ({
       ...conversation,
       viewerProfileId: String(profileId),
-      hasUnreadMessages: unreadIds.has(String(conversation._id)),
+      hasUnreadMessages: (conversation.inboxState ?? 'open') === 'open' && unreadIds.has(String(conversation._id)),
     }));
   }
 
@@ -239,20 +224,9 @@ export class ConversationHandler {
       return 0;
     }
 
-    const participantQuery =
-      role === 'team'
-        ? { 'participants.team': profileId }
-        : role === 'agent'
-          ? { $or: [{ 'participants.agent': profileId }, { 'participants.agents': profileId }] }
-          : {
-              'participants.athlete': profileId,
-              $or: [{ 'participants.agent': { $exists: false } }, { 'participants.team': { $exists: false } }],
-            };
-
     return await ConversationModel.countDocuments({
       _id: { $in: unreadConversationIds },
-      ...participantQuery,
-      status: { $nin: ['deleted', 'hidden', 'archived'] },
+      ...participantFilter(role, profileId), ...adminVisible, ...openThread,
     });
   }
 
@@ -266,24 +240,27 @@ export class ConversationHandler {
     });
   }
 
-  async getConversation(conversationId: string, teamId?: string) {
+  async getConversation(conversationId: string, role: ConversationRole, profileId: string, teamId?: string) {
     logger.debug({ conversationId }, 'getConversation: initiated');
 
-    const conversation = await (teamId
-      ? ConversationModel.findOne({ _id: conversationId, 'participants.team': teamId })
-      : ConversationModel.findById(conversationId))
+    const conversation = await ConversationModel.findOne({
+      _id: conversationId, ...participantFilter(role, profileId), ...adminVisible,
+      ...(teamId && { 'participants.team': teamId }),
+    })
+      .select('participants inboxState status createdAt updatedAt')
       .populate('participants.athlete', 'fullName profileImageUrl agent')
       .populate('participants.team', 'name logos')
       .populate('participants.agent', 'displayName agencyName email contactNumber')
       .populate('participants.agents', 'displayName agencyName avatarUrl')
       .lean();
-    if (!conversation || ['hidden', 'deleted', 'archived'].includes(conversation.status)) {
+    if (!conversation) {
       logger.debug({ conversationId }, 'getConversation: conversation not found');
       throw new ErrorUtil('Conversation not found', 404);
     }
 
     // Messages can persist even when the conversation's reference list is incomplete.
-    const messages = await MessageModel.find({ conversation: conversation._id })
+    const messages = await MessageModel.find({ conversation: conversation._id, ...adminVisible })
+      .select('-moderationActions')
       .sort({ createdAt: 1, _id: 1 })
       .lean();
 

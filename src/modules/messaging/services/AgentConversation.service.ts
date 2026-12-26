@@ -6,9 +6,10 @@ import TeamModel from '../../profiles/team/model/TeamModel';
 import { ConversationModel } from '../models/Conversation';
 import { MessageModel } from '../models/Message';
 import { getAthleteRepresentative } from '../utils/athleteRepresentation';
+import { messageBody } from '../utils/messageBody';
 
 export class AgentConversationService {
-  async start(agentId: string, input: { athleteId?: unknown; teamId?: unknown; message?: unknown }) {
+  async start(agentId: string, input: { athleteId?: unknown; teamId?: unknown; message?: unknown; format?: unknown }) {
     const { athleteId, teamId } = input;
     if (Boolean(athleteId) === Boolean(teamId)) throw new ErrorUtil('Choose one athlete or team recipient.', 400);
     const role = athleteId ? 'athlete' : 'team';
@@ -33,8 +34,7 @@ export class AgentConversationService {
     const directKey = ['agent', new Types.ObjectId(agentId).toHexString(), role, new Types.ObjectId(recipientId).toHexString()].join(':');
     const existing = await ConversationModel.findOne({ directKey });
     if (existing) return this.reuse(existing);
-    const message = typeof input.message === 'string' ? input.message.trim() : '';
-    if (!message || message.length > 2000) throw new ErrorUtil('A message between 1 and 2000 characters is required.', 400);
+    const body = messageBody(input.message, input.format, 2000);
 
     try {
       // Persist the first message and thread together. The unique directKey
@@ -56,7 +56,7 @@ export class AgentConversationService {
               conversation: conversation._id,
               sender: { role: 'agent', profile: agentId },
               receiver: { role, profile: recipientId },
-              content: message,
+              ...body,
             },
           ],
           { session }
@@ -76,7 +76,7 @@ export class AgentConversationService {
   }
 
   private reuse(conversation: InstanceType<typeof ConversationModel>) {
-    if (['hidden', 'deleted'].includes(conversation.status)) throw new ErrorUtil('This conversation is unavailable.', 403);
+    if (conversation.status !== 'active' || conversation.inboxState !== 'open') throw new ErrorUtil('This conversation is unavailable.', 403);
     return { conversation, newMessage: undefined, existing: true };
   }
 }

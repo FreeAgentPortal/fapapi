@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { ErrorUtil } from '../../../../middleware/ErrorUtil';
-import { ConversationModel } from '../../../messaging/models/Conversation';
+import { adminVisible, ConversationModel, openThread } from '../../../messaging/models/Conversation';
 import { MessageModel } from '../../../messaging/models/Message';
 import { ProfileViewModel } from '../../analytics/model/ProfileViewModel';
 import { AthleteModel } from '../../athlete/models/AthleteModel';
@@ -55,9 +55,7 @@ export class AgentDashboardHandler {
     };
   }
 
-  async getInvitesCard(
-    agentProfileId: string
-  ): Promise<
+  async getInvitesCard(agentProfileId: string): Promise<
     CardPayload<
       {
         pendingInviteCount: number;
@@ -172,7 +170,7 @@ export class AgentDashboardHandler {
       ]),
     ]);
 
-    const athleteDocs = await AthleteModel.find({
+    const athleteDocs = await AthleteModel.find({ 
       _id: { $in: topViewedRaw.map((entry: any) => entry._id) },
     })
       .select('_id fullName profileImageUrl')
@@ -236,7 +234,8 @@ export class AgentDashboardHandler {
     const activeConversationQuery = {
       'participants.agent': agentObjectId,
       'participants.athlete': { $in: athleteIds },
-      status: { $nin: ['deleted', 'hidden'] },
+      ...adminVisible,
+      ...openThread,
       updatedAt: { $gte: startDate },
     };
 
@@ -287,11 +286,7 @@ export class AgentDashboardHandler {
       ]);
     }
 
-    const athleteMap = await this.getAthleteIdentityMap(
-      replyGroups
-        .map((entry: any) => conversationAthleteMap.get(entry._id.toString()))
-        .filter(Boolean)
-    );
+    const athleteMap = await this.getAthleteIdentityMap(replyGroups.map((entry: any) => conversationAthleteMap.get(entry._id.toString())).filter(Boolean));
 
     return {
       generatedAt: new Date().toISOString(),

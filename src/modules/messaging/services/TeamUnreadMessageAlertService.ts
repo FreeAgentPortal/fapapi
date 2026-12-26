@@ -26,7 +26,7 @@ export class TeamUnreadMessageAlertService {
     }).populate<{ conversation: IConversation | null }>('conversation').lean();
 
     const conversation = message?.conversation;
-    if (!message || !conversation || conversation.status !== 'active') return result;
+    if (!message || !conversation || conversation.status !== 'active' || (conversation.inboxState ?? 'open') !== 'open') return result;
     if (String(conversation.participants.team) !== String(message.receiver.profile)) return result;
 
     const team = await TeamModel.findById(message.receiver.profile).lean();
