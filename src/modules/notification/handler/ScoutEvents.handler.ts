@@ -2,6 +2,7 @@ import { Model } from 'mongoose';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import Notification from '../model/Notification';
 import { ModelMap } from '../../../utils/ModelMap';
+import { webPushService } from '../services/WebPush.service';
 
 export default class ScoutEventsHandler {
   modelMap: Record<string, Model<any>> = ModelMap;
@@ -11,6 +12,7 @@ export default class ScoutEventsHandler {
     await Notification.insertNotification(athlete.userId, null as any, 'Scout feedback available',
       event.status === 'declined' ? 'A scout left feedback explaining why they could not rate this portfolio.' : 'A scout left feedback and submitted a report for approval.',
       'scout_review', event.reviewId, `scout-review:${event.reviewId}`);
+    if (event.reviewId) await webPushService.notifyPlayer(String(athlete.userId), 'scout_review', String(event.reviewId), String(event.athleteId));
   }
 
   async scoutReportDecided(event: any) {
@@ -21,6 +23,7 @@ export default class ScoutEventsHandler {
     if (athlete && event.isApproved) {
       await Notification.insertNotification(athlete.userId, null as any, 'Scout report approved',
         'Your new scout report is available.', 'scout_report', event.reportId, `scout-report:${event.reportId}:athlete`);
+      if (event.reportId) await webPushService.notifyPlayer(String(athlete.userId), 'scout_report', String(event.reportId), String(event.athleteId));
     }
     if (scout) {
       await Notification.insertNotification(scout.user, null as any, 'Scout report processed',

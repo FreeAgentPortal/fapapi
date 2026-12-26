@@ -4,11 +4,16 @@ import express from 'express';
 import { NCRUDService } from '../services/NCRUDService';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware';
 import smsRoutes from './sms';
+import { PushDeviceHandler } from '../handler/PushDevice.handler';
+import rateLimit from 'express-rate-limit';
+import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 
 const router = express.Router(); 
 const team = teamRoutes(router);
 
 const service = new NCRUDService();
+const push = new PushDeviceHandler();
+const pushWriteLimit = rateLimit({ windowMs: 60_000, limit: 10, keyGenerator: req => String((req as AuthenticatedRequest).user?._id ?? 'unauthorized'), standardHeaders: true, legacyHeaders: false });
 
 // Example diagnostic route
 router.get('/health', (req, res) => {
@@ -17,6 +22,13 @@ router.get('/health', (req, res) => {
 router.use('/sms', smsRoutes);
 
 router.use(AuthMiddleware.protect);
+// User-owned devices, intentionally before the admin-only CRUD routes.
+router.get('/push/config', push.config);
+router.get('/subscriptions', push.list);
+router.post('/subscriptions', pushWriteLimit, push.save);
+router.delete('/subscriptions', pushWriteLimit, push.removeEndpoint);
+router.delete('/subscriptions/:id', pushWriteLimit, push.remove);
+router.post('/test', pushWriteLimit, push.test);
 team.get('/', AuthMiddleware.protect, service.getResources);
 router.post('/', service.create);
 team.post('/:id([a-fA-F0-9]{24})', AuthMiddleware.protect, service.openedOnly, service.updateResource);
