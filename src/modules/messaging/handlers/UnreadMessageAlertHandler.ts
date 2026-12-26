@@ -1,4 +1,5 @@
 import { MessageModel } from '../models/Message';
+import { adminVisible, openThread } from '../models/Conversation';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import { AgentProfileModel } from '../../profiles/agent/model/AgentProfile';
 import TeamModel from '../../profiles/team/model/TeamModel';
@@ -36,13 +37,14 @@ export class UnreadMessageAlertHandler {
         'receiver.role': { $in: ['athlete', 'agent', 'team'] },
       })
         .sort({ createdAt: -1, _id: -1 })
-        .populate('conversation')
+        .populate({ path: 'conversation', match: { ...adminVisible, ...openThread } })
         .lean();
 
       console.info(`[UnreadMessageAlert] Found ${unreadMessages.length} unread messages older than 2 hours`);
 
       const processedTeamConversations = new Set<string>();
       for (const message of unreadMessages) {
+        if (!message.conversation) continue;
         try {
           processed++;
 
@@ -252,12 +254,14 @@ export class UnreadMessageAlertHandler {
     console.info(`[UnreadMessageAlert] Processing alert for message: ${messageId}`);
 
     try {
-      const message = await MessageModel.findById(messageId).populate('conversation').lean();
+      const message = await MessageModel.findById(messageId)
+        .populate({ path: 'conversation', match: { ...adminVisible, ...openThread } }).lean();
 
       if (!message) {
         throw new Error(`Message ${messageId} not found`);
       }
 
+      if (!message.conversation || message.status !== 'active') return;
       if (message.read) {
         console.warn(`[UnreadMessageAlert] Message ${messageId} has already been read`);
         return;

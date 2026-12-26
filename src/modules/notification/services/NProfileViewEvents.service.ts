@@ -6,5 +6,6 @@ export default class NProfileViewEventsService {
 
   public init(): void {
     eventBus.subscribe('profile.view.recorded', this.handler.profileViewRecorded);
+    eventBus.subscribe('athlete.contact.viewed', this.handler.athleteContactViewed);
   }
 }

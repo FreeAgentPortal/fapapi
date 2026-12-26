@@ -8,6 +8,6 @@ const team = teamRoutes(router);
 
 const service = new MessageService();
 
-team.put('/:id', passive, service.updateResource);
+team.put('/:id', passive, service.readReceipt, AuthMiddleware.authorizeRoles(['*', 'admin', 'developer']) as any, service.updateResource);
 
 export default router;

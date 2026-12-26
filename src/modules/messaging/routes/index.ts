@@ -18,6 +18,7 @@ router.use('/unread-alerts', service.checkTeamInbox, unreadAlertsRoutes);
 team.get('/count', service.checkTeamInbox, service.getUnreadConversationCount);
 team.get('/', service.checkTeamInbox, service.getConversations);
 team.post('/', service.startConversation);
+team.patch('/:conversationId/state', service.checkTeamInbox, service.manageConversation); 
 
 team.post('/:conversationId/messages', service.sendMessage);
 team.get('/:conversationId/messages', service.checkTeamInbox, service.getConversation);

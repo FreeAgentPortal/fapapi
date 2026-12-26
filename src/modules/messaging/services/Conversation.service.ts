@@ -9,6 +9,8 @@ import { ConversationCrudHandler } from '../handlers/ConversationCrud.handler';
 import { eventBus } from '../../../lib/eventBus';
 import { AgentConversationService } from './AgentConversation.service';
 import { RepresentativeConversationService } from './RepresentativeConversation.service';
+import { changeConversationState } from './ConversationState.service';
+import { messageBody } from '../utils/messageBody';
 
 export class ConversationService extends CRUDService {
   constructor(private readonly conversationHandler: ConversationHandler = new ConversationHandler()) {
@@ -60,7 +62,9 @@ export class ConversationService extends CRUDService {
       const teamId = req.user.profileRefs['team'] as any;
       const userId = req.user._id;
 
-      const { conversation, newMessage } = await this.conversationHandler.startConversation(teamId, athleteId, userId, message);
+      const { conversation, newMessage } = await this.conversationHandler.startConversation(
+        teamId, athleteId, userId, messageBody(message, req.body.format), req.body.directOnly === true
+      );
 
       eventBus.publish('conversation.started', { conversation: conversation });
       eventBus.publish('conversation.message', { message: newMessage });
@@ -68,6 +72,19 @@ export class ConversationService extends CRUDService {
       return res.status(201).json({ success: true, payload: conversation });
     } catch (err) {
       console.error(err);
+      return error(err, req, res);
+    }
+  });
+
+  public manageConversation = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const role = req.query.role;
+      if (role !== 'team' && role !== 'agent') return res.status(403).json({ message: 'Only teams and agents can manage conversations.' });
+      const profile = req.user.profileRefs[role];
+      if (!profile) return res.status(403).json({ message: 'A participant profile is required.' });
+      const payload = await changeConversationState(req.params.conversationId, role, String(profile), req.body?.action);
+      return res.json({ success: true, payload });
+    } catch (err) {
       return error(err, req, res);
     }
   });
@@ -84,8 +101,8 @@ export class ConversationService extends CRUDService {
         return res.status(400).json({ message: 'Missing required fields' });
       }
 
-      const sentMessage = await this.conversationHandler.sendMessage(conversationId, userId, profileId, role, message);
-
+      const sentMessage = await this.conversationHandler.sendMessage(conversationId, userId, String(profileId), role, messageBody(message, req.body.format));
+ 
       eventBus.publish('conversation.message', { message: sentMessage });
 
       return res.status(201).json({ success: true, payload: sentMessage });
@@ -105,7 +122,7 @@ export class ConversationService extends CRUDService {
         return res.status(400).json({ message: 'Missing required fields' });
       }
 
-      const conversations = await this.conversationHandler.getConversationsForUser(userId, profileId, role);
+      const conversations = await this.conversationHandler.getConversationsForUser(userId, profileId, role, req.query.history === 'true');
       return res.status(200).json({ success: true, payload: conversations });
     } catch (err) {
       console.error(err);
@@ -137,22 +154,14 @@ export class ConversationService extends CRUDService {
     try {
       const { conversationId } = req.params;
 
-      const profileId = req.user.profileRefs[req.query.role as string];
-
+      const role = req.query.role;
+      if (role !== 'team' && role !== 'agent' && role !== 'athlete') return res.status(400).json({ message: 'Invalid role.' });
+      const profileId = req.user.profileRefs[role];
       if (!conversationId || !profileId) {
         return res.status(400).json({ message: 'Missing required fields' });
       }
 
-      const response = await this.conversationHandler.getConversation(conversationId, req.imposter?.teamId);
-
-      const role = req.query.role;
-      const isAuthenticated =
-        (role === 'athlete' && (!response.participants.team || !response.participants.agent) && response.participants.athlete?._id.toString() === String(profileId)) ||
-        (role === 'agent' && (response.participants.agent?._id.toString() === String(profileId) || response.participants.agents?.some(agent => String(agent._id) === String(profileId)))) ||
-        (role === 'team' && response.participants.team?._id.toString() === String(profileId));
-      if (!isAuthenticated) {
-        return res.status(401).json({ message: 'Unauthorized' });
-      }
+      const response = await this.conversationHandler.getConversation(conversationId, role, profileId, req.imposter?.teamId);
       return res.status(200).json({ success: true, payload: { ...response, viewerProfileId: String(profileId) } });
     } catch (err) {
       console.error(err);
