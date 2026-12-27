@@ -14,8 +14,8 @@ the first live run only considers its current month; dry runs do not establish
 the launch date.
 
 Email respects `accountNotificationEmail !== false`; SMS requires
-`accountNotificationSMS === true` and a valid account phone number. Both profile
-and user must still be active, and ownership/consent is checked again before
+`accountNotificationSMS === true` and a valid account phone number. Player deliveries also check the account channel and the matching `views` preference from
+[notification preferences](notification-preferences.md). Both profile and user must still be active, and ownership/consent is checked again before
 delivery. Each channel advances independently. SMS failure does not resend a
 successful email. Each channel can attempt at most once per profile per Eastern
 day, including manual triggers and failures. The next day's attempt uses the

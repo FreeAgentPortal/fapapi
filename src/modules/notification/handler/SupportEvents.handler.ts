@@ -1,4 +1,4 @@
-import { ErrorUtil } from '../../../middleware/ErrorUtil';
+import { deliverNotification } from '../services/NotificationDelivery.service';
 import User from '../../auth/model/User';
 import { EmailService } from '../email/EmailService';
 import Notification from '../model/Notification';
@@ -6,17 +6,15 @@ import Notification from '../model/Notification';
 export default class SupportEventHandler {
   onTicketUpdated = async (event: any) => {
     console.info(`[Notification] Ticket: ${event.ticket._id} updated`);
-    // notify the user if the agent is sending the message
-    if (!event.isUser) {
-      await Notification.insertNotification(
-        event.ticket.requester as any,
-        event.user ? event.user._id : null,
-        `New message on ticket #${event.ticket.subject}`,
-        `${event.user ? event.user.fullName : event.body?.fullName} has sent a new message on ticket #${event.ticket.subject}`,
-        'support',
-        event.ticket._id
-      );
-      
+    const requester = event.ticket.requester?._id ?? event.ticket.requester;
+    const senderId = event.user?._id ?? event.message?.user;
+    if (requester && senderId && !event.isUser && String(requester) !== String(senderId)) {
+      await deliverNotification({
+        userId: requester, senderId, type: 'support', entityId: event.ticket._id, eventId: event.message?._id,
+        dedupeKey: event.message?._id ? `support:${event.message._id}` : undefined,
+        description: `New message on ticket #${event.ticket.subject}`,
+        message: `${event.user?.fullName || 'Support'} has sent a new message on ticket #${event.ticket.subject}`,
+      });
     }
 
     // add a notification to the tickets assigned agent if there is one

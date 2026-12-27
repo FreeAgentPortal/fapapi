@@ -1,4 +1,5 @@
-import mongoose, { Schema, Model, ObjectId } from 'mongoose'; 
+import mongoose, { Schema, Model, ObjectId } from 'mongoose';
+import { allowsNotification } from '../services/NotificationPreferences.service';
 
 export interface NotificationType extends mongoose.Document {
   userTo: ObjectId;
@@ -7,6 +8,7 @@ export interface NotificationType extends mongoose.Document {
   description: string;
   notificationType: string;
   opened: boolean;
+  reminderOnly?: boolean;
   entityId: ObjectId;
   dedupeKey?: string;
   createdAt: Date;
@@ -19,14 +21,14 @@ interface NotificationAttributes extends NotificationType {
 
 interface NotificationModel extends Model<NotificationAttributes> {
   insertNotification: (
-    userTo: mongoose.Types.ObjectId,
-    userFrom: mongoose.Types.ObjectId | null,
+    userTo: mongoose.Types.ObjectId | string,
+    userFrom: mongoose.Types.ObjectId | string | null | undefined,
     description: string,
     message: string,
     notificationType: string,
-    entityId?: mongoose.Types.ObjectId,
+    entityId?: mongoose.Types.ObjectId | string,
     dedupeKey?: string
-  ) => Promise<NotificationAttributes>;
+  ) => Promise<NotificationAttributes | null>;
 }
 
 const NotificationSchema = new Schema<NotificationAttributes>(
@@ -42,6 +44,7 @@ const NotificationSchema = new Schema<NotificationAttributes>(
     message: String,
     description: String,
     notificationType: String,
+    reminderOnly: { type: Boolean, immutable: true },
     opened: {
       type: Boolean,
       default: false,
@@ -64,6 +67,15 @@ NotificationSchema.statics.insertNotification = async function (
   entityId,
   dedupeKey
 ) {
+  if (!await allowsNotification(String(userTo), notificationType, 'bell')) {
+    // Two schedulers use recent records to throttle email/SMS. Keep a content-free
+    // timestamp for those checks, excluded from bell results and unread counts.
+    if (notificationType === 'message' || notificationType === 'profile.completion') {
+      return this.create({ userTo, notificationType, entityId, reminderOnly: true, opened: true });
+    }
+    return null;
+  }
+
   if (dedupeKey) {
     return await this.findOneAndUpdate(
       { dedupeKey },

@@ -2,22 +2,52 @@ import webpush from 'web-push';
 import { Types } from 'mongoose';
 import { createHash, createECDH } from 'crypto';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
+import { ResumeProfile } from '../../profiles/resume/models/ResumeProfile';
 import User from '../../auth/model/User';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import { PushDevice, PushDeviceRecord } from '../model/PushDevice';
-import { PushDeliveryReceipt } from '../model/PushDeliveryReceipt';
+import { PUSH_RECEIPT_TTL_SECONDS, PushDeliveryReceipt } from '../model/PushDeliveryReceipt';
 import { isAllowedPushEndpoint, MAX_PUSH_DEVICES } from '../utils/pushSubscription';
 import logger from '../../../utils/logger';
+import { playerNotificationPath } from '../utils/playerNotificationPath';
 import { ensurePushIndexes } from './pushIndexes';
+import { allowsNotification, type PlayerEvent } from './NotificationPreferences.service';
 
 type Device = PushDeviceRecord & { _id: Types.ObjectId };
-type PushKind = 'message' | 'scout_review' | 'scout_report' | 'account';
-type Payload = { title: string; body: string; path: string; tag: string };
-const copy: Record<PushKind, string> = {
-  message: 'You have a new message. Sign in to read it.',
-  scout_review: 'New scouting feedback is available. Sign in to review it.',
-  scout_report: 'A scouting report is ready. Sign in to view it.',
-  account: 'An account update is available. Sign in to review it.',
+type PushKind = PlayerEvent | 'account';
+type PlayerPush = {
+  userId: string;
+  kind: PushKind;
+  eventId: string;
+  bellId?: Promise<string | undefined>;
+  expectedProfileId?: string;
+  entityId?: string;
+  conversationId?: string;
+  announcement?: { title: string; message: string };
+};
+type Payload = { title: string; body: string; path: string; tag: string; receiptId?: string };
+type Template = { scope: 'account' | 'athlete' | 'resume'; body: string };
+
+// Compile-time coverage for every preference event. Only generic, server-owned
+// copy goes to the lock screen. Bell text can contain private information.
+const templates: Record<PushKind, Template> = {
+  message: { scope: 'athlete', body: 'You have a new message. Sign in to read it.' },
+  scout_review: { scope: 'athlete', body: 'New scouting feedback is available. Sign in to review it.' },
+  scout_report: { scope: 'athlete', body: 'A scouting report is ready. Sign in to view it.' },
+  account: { scope: 'account', body: 'An account update is available. Sign in to review it.' },
+  'post.comment': { scope: 'athlete', body: 'Someone commented on your post.' },
+  'post.reaction': { scope: 'athlete', body: 'Someone reacted to your post.' },
+  support: { scope: 'account', body: 'You have a new support reply.' },
+  'profile.view.recorded': { scope: 'athlete', body: 'Someone viewed your profile.' },
+  'athlete.view.recorded': { scope: 'athlete', body: 'Someone viewed your profile.' },
+  'athlete.contact.viewed': { scope: 'athlete', body: 'A team viewed your contact information.' },
+  'agent.representation.invited': { scope: 'athlete', body: 'You have a new representation invitation.' },
+  'agent.athlete-profile.updated': { scope: 'athlete', body: 'Your agent updated your profile.' },
+  'agent.athlete-resume.updated': { scope: 'resume', body: 'Your agent updated your resume.' },
+  'profile.completion': { scope: 'athlete', body: 'Finish setting up your athlete profile.' },
+  'athlete.profilePopulated': { scope: 'athlete', body: 'Your profile import is ready to review.' },
+  'athlete.espnImportFailed': { scope: 'athlete', body: 'Your profile import needs attention.' },
+  'system.alert': { scope: 'athlete', body: 'Free Agent Portal has a new announcement.' },
 };
 
 export function pushConfig() {
@@ -71,29 +101,54 @@ export class WebPushService {
     }
   }
 
-  async notifyPlayer(userId: string, kind: PushKind, eventId: string, expectedProfileId?: string) {
-    if (!pushConfig() || !eventId || (kind !== 'account' && !expectedProfileId)) return;
+  async notifyPlayer({ userId, kind, eventId, bellId, expectedProfileId, entityId, conversationId, announcement }: PlayerPush) {
+    const template = templates[kind];
+    if (!template || !eventId || (template.scope === 'athlete' && !expectedProfileId) || !pushConfig()) return;
     try {
+      if (!await allowsNotification(userId, kind, 'device')) return;
       const profileId = await eligiblePlayerProfile(userId, expectedProfileId);
       if (!profileId) return;
+      if (template.scope === 'resume' && (!entityId || !await ResumeProfile.exists({
+        _id: entityId, 'owner.kind': 'AthleteProfile', 'owner.ref': profileId,
+      }))) return;
+      const path = playerNotificationPath(kind, { entityId, conversationId, eventId: eventId === entityId ? undefined : eventId });
       await ensurePushIndexes();
       const devices = await PushDevice.find({ userId, portal: 'athlete', profileId }).select('+endpoint +keys').sort({ lastSeenAt: -1 }).limit(MAX_PUSH_DEVICES).lean();
+      if (!devices.length) return;
+      const notificationId = await bellId;
+      const bell = notificationId ? { userId, profileId, notificationId } : undefined;
       const tag = createHash('sha256').update(kind + ':' + eventId).digest('hex');
       // Atomic receipt per event/device avoids duplicates from repeated event bus delivery.
       // No automatic replay after ambiguous provider acceptance.
       const outcomes = await Promise.allSettled(devices.map(async device => {
+        let destination = path;
+        let receiptId: string | undefined;
         try {
-          await PushDeliveryReceipt.create({ key: device._id.toString() + ':' + tag });
+          const copy = kind === 'system.alert' && announcement ? { ...announcement, userId, profileId } : undefined;
+          const receipt = await PushDeliveryReceipt.create({ key: device._id.toString() + ':' + tag, bell, announcement: copy });
+          if (bell) receiptId = String(receipt._id);
+          if (copy) destination = playerNotificationPath(kind, { announcementId: receipt._id });
         } catch (error) {
           if ((error as { code?: number }).code === 11000) return;
           throw error;
         }
-        await this.send(device, { title: 'Free Agent Portal', body: copy[kind], path: kind === 'message' ? '/messages' : kind === 'scout_review' || kind === 'scout_report' ? '/scouting' : '/notifications', tag });
+        await this.send(device, { title: 'Free Agent Portal', body: template.body, path: destination, tag, receiptId });
       }));
       if (outcomes.some(result => result.status === 'rejected')) logger.warn('[WebPush] A device delivery failed.');
     } catch {
       logger.warn('[WebPush] Notification delivery unavailable; existing channels are unaffected.');
     }
+  }
+
+  async readAnnouncement(userId: string, id: string) {
+    const profileId = await eligiblePlayerProfile(userId);
+    const receipt = profileId && Types.ObjectId.isValid(id) && await PushDeliveryReceipt.findOne({
+      _id: id, 'announcement.userId': userId, 'announcement.profileId': profileId,
+      createdAt: { $gt: new Date(Date.now() - PUSH_RECEIPT_TTL_SECONDS * 1000) },
+    }).select('+announcement').lean();
+    if (!receipt || !receipt.announcement) throw new ErrorUtil('Announcement unavailable.', 404);
+    const { title, message } = receipt.announcement;
+    return { title, message };
   }
 
   async test(userId: string, profileId: string, deviceId: unknown) {

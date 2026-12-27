@@ -4,6 +4,7 @@ import { PostInteractionHandler } from '../handlers/PostInteraction.handler';
 import asyncHandler from '../../../middleware/asyncHandler';
 import error from '../../../middleware/error';
 import logger from '../../../utils/logger';
+import { publishPostActivity } from './PostActivityEvents';
 
 export class PostInteractionService {
   private handler: PostInteractionHandler;
@@ -28,6 +29,9 @@ export class PostInteractionService {
       }
 
       const result = await this.handler.addReaction(postId, userId, reactionType);
+      if (result.isNew && !(req as AuthenticatedRequest).imposter) {
+        void publishPostActivity('post.reaction', postId, userId, String(result.reaction._id));
+      }
 
       return res.status(result.isNew ? 201 : 200).json({
         success: true,

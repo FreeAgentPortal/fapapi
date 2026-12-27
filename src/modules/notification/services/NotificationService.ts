@@ -13,6 +13,8 @@ import NUserService from './NUserService';
 import SearchReportEventService from './SearchReportEvent.service';
 import NProfileViewEventsService from './NProfileViewEvents.service';
 import NInterestService from './NInterestService';
+import { eventBus } from '../../../lib/eventBus';
+import { onPostActivity } from '../handler/PostActivity.handler';
 
 export default class NotificationService {
   constructor(
@@ -44,5 +46,6 @@ export default class NotificationService {
     this.nbillingEventService.init();
     this.nprofileViewEventsService.init();
     this.ninterestService.init();
+    eventBus.subscribe('feed.post.interaction', onPostActivity);
   }
 }

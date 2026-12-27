@@ -8,6 +8,7 @@ import error from '../../../middleware/error';
 import { AdvFilters } from '../../../utils/advFilter/AdvFilters';
 import { ActivityModel } from '../model/Activity.model';
 import logger from '../../../utils/logger';
+import { publishPostActivity } from './PostActivityEvents';
 
 export default class CommentInteractionService extends CRUDService {
   protected handler: CommentHandler;
@@ -117,6 +118,9 @@ export default class CommentInteractionService extends CRUDService {
       await ActivityModel.findByIdAndUpdate(postId, {
         $inc: { 'counts.comments': 1 },
       });
+      if (!authReq.imposter) {
+        void publishPostActivity('post.comment', postId, String(userId), String(comment._id));
+      }
 
       return res.status(201).json({
         success: true,
@@ -224,7 +228,8 @@ export default class CommentInteractionService extends CRUDService {
 
       const comment = await this.handler.getComment(commentId);
 
-      if (!comment) {
+      if (!comment || String(comment.postId) !== req.params.postId ||
+          !['approved', 'pending'].includes(comment.moderation?.status ?? '')) {
         return res.status(404).json({
           success: false,
           message: 'Comment not found',

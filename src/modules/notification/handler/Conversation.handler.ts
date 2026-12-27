@@ -1,5 +1,5 @@
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
-import Notification from '../model/Notification';
+import { deliverContacts, deliverNotification } from '../services/NotificationDelivery.service';
 import { IMessage } from '../../messaging/models/Message';
 import User from '../../auth/model/User';
 import { EmailService } from '../email/EmailService';
@@ -9,7 +9,7 @@ import TeamModel from '../../profiles/team/model/TeamModel';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import { AgentProfileModel } from '../../profiles/agent/model/AgentProfile';
 import logger from '../../../utils/logger';
-import { pushConfig, webPushService } from '../services/WebPush.service';
+import { pushConfig } from '../services/WebPush.service';
 
 export default class ConversationEventHandler {
   async messageSent(event: { message: IMessage }) {
@@ -23,22 +23,24 @@ export default class ConversationEventHandler {
       this.findUserByProfile(message.sender.role, message.sender.profile),
       this.findMessageRecipients(message.receiver.role, message.receiver.profile),
     ]);
-    await Promise.all(receiverUsers.map((receiverUser) =>
-      Notification.insertNotification(receiverUser.id, senderUser?.id, 'New message', 'You have a new message', 'message', message.id)
-    ));
-    // Push only actual athlete-directed messages, not conversation creation,
-    // represented-athlete agent inboxes or test-team QA.
-    if (pushConfig() && message.receiver.role === 'athlete' && !message.read && message.status === 'active') {
-      try {
-        if (message.sender.role === 'team' && !await TeamModel.exists({
-          _id: message.sender.profile, isTestAccount: { $ne: true }, isActive: { $ne: false },
-        })) return;
-        await Promise.all(receiverUsers.map(receiver =>
-          webPushService.notifyPlayer(String(receiver._id), 'message', String(message.id), String(message.receiver.profile)),
-        ));
-      } catch {
-        logger.warn('[ConversationNotification] Player push failed; other channels unchanged.');
-      }
+    const athleteId = await this.pushRecipient(message);
+    await Promise.all(receiverUsers.map(receiver => deliverNotification({
+      userId: receiver._id, senderId: senderUser?.id, type: 'message', entityId: message.id ?? String(message._id),
+      conversationId: message.conversation?._id ?? message.conversation,
+      description: 'New message', message: 'You have a new message', athleteId,
+    })));
+  }
+
+  // Shared team inboxes, agents, archived messages and QA teams are bell-only.
+  private async pushRecipient(message: IMessage) {
+    if (!pushConfig() || message.receiver.role !== 'athlete' || message.read || message.status !== 'active') return;
+    try {
+      if (message.sender.role === 'team' && !await TeamModel.exists({
+        _id: message.sender.profile, isTestAccount: { $ne: true }, isActive: { $ne: false },
+      })) return;
+      return message.receiver.profile;
+    } catch {
+      logger.warn('[ConversationNotification] Could not verify push eligibility.');
     }
   }
 
@@ -57,7 +59,13 @@ export default class ConversationEventHandler {
         throw new ErrorUtil('Team or conversation recipient not found', 404);
       }
 
-      await Promise.all([this.sendConversationStartedEmail(recipient.profile, team), this.sendConversationStartedSMS(recipient.profile, recipient.user, team)]);
+      const send = {
+        email: () => this.sendConversationStartedEmail(recipient.profile, team),
+        sms: () => this.sendConversationStartedSMS(recipient.profile, recipient.user, team),
+      };
+      await Promise.all(conversation.participants.agent
+        ? [send.email(), send.sms()]
+        : deliverContacts(recipient.user, 'messages', send));
     } catch (error) {
       console.error('Error sending conversation started notifications', error);
     }

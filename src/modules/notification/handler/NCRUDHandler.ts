@@ -1,3 +1,5 @@
+import { Types } from 'mongoose';
+import { deliverNotification } from '../services/NotificationDelivery.service';
 import { CRUDHandler } from '../../../utils/baseCRUD';
 import { ModelKey, ModelMap } from '../../../utils/ModelMap';
 import Notification, { NotificationType } from '../model/Notification';
@@ -33,74 +35,51 @@ export class NCRUDHandler extends CRUDHandler<NotificationType> {
     targetUserIds?: string[];
     deliveryMethod: 'broadcast' | 'specific';
     title: string;
+    timestamp?: string;
   }): Promise<void> {
-    try {
-      let targetUserIds: string[] = [];
+    const players = new Map<string, string>();
+    const bellOnly = new Set<string>();
+    const targets = [...new Set((alertData.targetUserIds ?? []).map(String))];
+    const specific = targets.length > 0;
+    if (!specific && alertData.deliveryMethod === 'specific') return;
 
-      // 1. Check if specific targetUserIds are provided
-      if (alertData.targetUserIds && alertData.targetUserIds.length > 0) {
-        console.info(`[NCRUDHandler] Using specific target users: ${alertData.targetUserIds.length} users`);
-        targetUserIds = alertData.targetUserIds;
-      } else {
-        // 2. No specific targets, use alertType to determine broadcast targets
-        console.info(`[NCRUDHandler] Broadcasting to alertType: ${alertData.alertType}`);
-
-        switch (alertData.alertType) {
-          case 'all':
-            const allUserIds = await this.getAthleteUserIds();
-            const teamIds = await this.getTeamUserIds();
-            targetUserIds = [...allUserIds, ...teamIds];
-            console.info('[NCRUDHandler] Broadcasting to all users - implementation needed');
-            break;
-
-          case 'team':
-            targetUserIds = await this.getTeamUserIds();
-            console.info('[NCRUDHandler] Broadcasting to team users - implementation needed');
-            break;
-
-          case 'athlete':
-            targetUserIds = await this.getAthleteUserIds();
-            console.info('[NCRUDHandler] Broadcasting to athlete users - implementation needed');
-            break;
-
-          default:
-            console.warn(`[NCRUDHandler] Unknown alertType: ${alertData.alertType}`);
-            return;
-        }
+    if (specific || alertData.alertType === 'all' || alertData.alertType === 'athlete') {
+      // The alert desk sends profile IDs. Existing API clients may send user IDs.
+      const ids = targets.filter(id => Types.ObjectId.isValid(id)).map(id => new Types.ObjectId(id));
+      const filter = specific
+        ? { $or: [{ _id: { $in: ids } }, { 'profileRefs.athlete': { $in: [...ids, ...targets] } }] }
+        : { 'profileRefs.athlete': { $ne: null } };
+      const users = await this.modelMap.user.find(filter).select('_id profileRefs.athlete').lean();
+      const unresolved = new Set(targets);
+      for (const user of users) {
+        const userId = String(user._id);
+        const athleteId = user.profileRefs?.athlete;
+        if (athleteId && alertData.alertType !== 'team') players.set(userId, String(athleteId));
+        else bellOnly.add(userId);
+        unresolved.delete(userId);
+        if (athleteId) unresolved.delete(String(athleteId));
       }
-
-      // 3. Create notifications for all target users
-      if (targetUserIds.length === 0) {
-        console.warn('[NCRUDHandler] No target users found, skipping notification creation');
-        return;
-      }
-
-      // Create notifications using the static method to prevent duplicates
-      const notificationPromises = targetUserIds.map(async (userId) => {
-        return await Notification.insertNotification(
-          userId as any, // userTo
-          null as any, // userFrom (null indicates system-generated notification)
-          alertData.title, // description
-          alertData.message, // message
-          'system.alert', // notificationType
-          undefined // entityId (optional)
-        );
-      });
-
-      await Promise.all(notificationPromises);
-      console.info(`[NCRUDHandler] Successfully created ${targetUserIds.length} notifications`);
-    } catch (error) {
-      console.error('Error alerting users:', error);
-      throw error;
+      // Team profile notifications stay in the shared portal bell.
+      for (const id of unresolved) bellOnly.add(id);
     }
-  }
+    if (!specific && (alertData.alertType === 'team' || alertData.alertType === 'all')) {
+      const ids = await this.modelMap.user.find({ 'profileRefs.team': { $ne: null } }).distinct('_id');
+      for (const id of ids) bellOnly.add(String(id));
+    }
 
-  private async getTeamUserIds(): Promise<string[]> {
-    // this one is a bit different since many users can be on a team, we need to instead of finding all teams
-    // find all users who have a profileRef['team'] that is not null
-    return await this.modelMap['user'].find({ 'profileRef.team': { $ne: null } }).distinct('_id');
-  }
-  private async getAthleteUserIds(): Promise<string[]> {
-    return await this.modelMap['user'].find({ 'profileRef.athlete': { $ne: null } }).distinct('_id');
+    const recipients = [...new Set([...players.keys(), ...bellOnly])];
+    const eventId = alertData.timestamp || new Types.ObjectId().toString();
+    // Bound concurrent lookups and provider requests for broadcasts.
+    for (let i = 0; i < recipients.length; i += 20) {
+      await Promise.all(recipients.slice(i, i + 20).map(userId => {
+        const athleteId = players.get(userId);
+        if (!athleteId) {
+          return Notification.insertNotification(userId, null, alertData.title, alertData.message, 'system.alert');
+        }
+        return deliverNotification({
+          type: 'system.alert', userId, athleteId, eventId, description: alertData.title, message: alertData.message,
+        });
+      }));
+    }
   }
 }

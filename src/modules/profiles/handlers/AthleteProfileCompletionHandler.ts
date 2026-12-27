@@ -1,5 +1,6 @@
 import { IAthlete } from '../athlete/models/AthleteModel';
 import { eventBus } from '../../../lib/eventBus';
+import { deliverNotification } from '../../notification/services/NotificationDelivery.service';
 import Notification from '../../notification/model/Notification';
 
 export interface ProfileCompletionStatus {
@@ -93,7 +94,11 @@ export class AthleteProfileCompletionHandler {
       const missingFieldsText = completionStatus.missingFields.join(', ');
       const message = `Your profile is ${completionStatus.completionPercentage}% complete. Please add: ${missingFieldsText} to improve your visibility to scouts and teams.`;
 
-      await Notification.insertNotification(athlete.userId as any, undefined as any, 'Complete Your Profile', message, 'profile.completion', athlete._id as any);
+      await deliverNotification({
+        userId: athlete.userId._id ?? athlete.userId, athleteId: athlete._id, entityId: athlete._id,
+        type: 'profile.completion', description: 'Complete Your Profile', message,
+        eventId: `${athlete._id}:${new Date().toISOString().slice(0, 10)}`,
+      });
 
       console.info(`[AthleteProfileCompletion] Notification created for athlete: ${athlete.fullName}`);
     } catch (error) {
@@ -114,7 +119,7 @@ export class AthleteProfileCompletionHandler {
 
       eventBus.publish('athlete.profile.completion.alert', {
         athleteId: athlete._id,
-        userId: athlete.userId,
+        userId: athlete.userId._id ?? athlete.userId,
         athleteName: athlete.fullName,
         email: user?.email || athlete.email,
         phoneNumber: user?.phoneNumber,
@@ -123,11 +128,6 @@ export class AthleteProfileCompletionHandler {
         criticalFieldsMissing: completionStatus.criticalFieldsMissing,
         profileId: athlete._id,
         fullName: athlete.fullName,
-        // Pass notification settings to avoid additional lookups
-        notificationSettings: {
-          accountNotificationSMS: user?.notificationSettings?.accountNotificationSMS ?? false,
-          accountNotificationEmail: user?.notificationSettings?.accountNotificationEmail ?? true,
-        },
       });
 
       console.info(`[AthleteProfileCompletion] Event emitted for athlete: ${athlete.fullName}`);

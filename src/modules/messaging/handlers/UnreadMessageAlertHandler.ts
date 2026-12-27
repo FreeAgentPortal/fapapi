@@ -1,3 +1,4 @@
+import { deliverContacts } from '../../notification/services/NotificationDelivery.service';
 import { MessageModel } from '../models/Message';
 import { adminVisible, openThread } from '../models/Conversation';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
@@ -12,7 +13,7 @@ import { TeamUnreadMessageAlertService } from '../services/TeamUnreadMessageAler
 export class UnreadMessageAlertHandler {
   /**
    * Process unread message alerts for messages older than 2 hours
-   * Teams receive email and in-app reminders; athlete/agent SMS behavior is unchanged.
+   * Player email and SMS reminders respect their conversation preferences.
    */
   static async processUnreadMessageAlerts(): Promise<{
     processed: number;
@@ -78,8 +79,7 @@ export class UnreadMessageAlertHandler {
 
           const [notificationResult, emailResult, smsResult] = await Promise.allSettled([
             this.insertUnreadMessageNotification(recipient, team, message),
-            this.sendUnreadMessageEmail(recipient, team, message),
-            this.sendUnreadMessageSMS(recipient, team, message),
+            ...this.sendContacts(recipient, team, message),
           ]);
 
           if (notificationResult.status === 'rejected') {
@@ -113,6 +113,16 @@ export class UnreadMessageAlertHandler {
       console.error('[UnreadMessageAlert] Fatal error in unread message alert processing:', error);
       throw error;
     }
+  }
+
+  private static sendContacts(recipient: any, team: any, message: any) {
+    const send = {
+      email: () => this.sendUnreadMessageEmail(recipient, team, message),
+      sms: () => this.sendUnreadMessageSMS(recipient, team, message),
+    };
+    return message.receiver.role === 'athlete'
+      ? deliverContacts(recipient.user, 'messages', send)
+      : [send.email(), send.sms()] as const;
   }
 
   /**
@@ -295,8 +305,7 @@ export class UnreadMessageAlertHandler {
 
       await Promise.all([
         this.insertUnreadMessageNotification(recipient, team, message),
-        this.sendUnreadMessageEmail(recipient, team, message),
-        this.sendUnreadMessageSMS(recipient, team, message),
+        ...this.sendContacts(recipient, team, message),
       ]);
 
       console.info(`[UnreadMessageAlert] Alert sent for message ${messageId}`);

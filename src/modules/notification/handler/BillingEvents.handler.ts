@@ -3,7 +3,7 @@ import { EmailService } from '../email/EmailService';
 import { SMSService } from '../sms/SMSService';
 import Notification from '../model/Notification';
 import User from '../../auth/model/User';
-import { webPushService } from '../services/WebPush.service';
+import { deliverNotification } from '../services/NotificationDelivery.service';
 
 export default class BillingEventHandler {
   /**
@@ -155,15 +155,9 @@ export default class BillingEventHandler {
         ? `Your payment of $${receipt.amount.toFixed(2)} failed: ${receipt.failure.reason}. Please update your payment method.`
         : `Your payment of $${receipt.amount.toFixed(2)} failed. Please update your payment method to continue your subscription.`;
 
-      await Notification.insertNotification(
-        userId as any,
-        null as any, // No sender for system notifications
-        'Payment Failed',
-        failureMessage,
-        'payment',
-        receipt._id
-      );
-      if (receipt._id) await webPushService.notifyPlayer(String(userId), 'account', `payment-failure:${receipt._id}`);
+      await deliverNotification({
+        userId, type: 'payment.failed', description: 'Payment Failed', message: failureMessage, entityId: receipt._id,
+      });
       console.info(`[Notification] Payment failure in-app notification created for user ${userId}`);
     } catch (error) {
       console.error(`[Notification] Error creating payment failure notification for user ${userId}:`, error);

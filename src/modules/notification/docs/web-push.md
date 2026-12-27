@@ -1,5 +1,5 @@
 # Player Web Push (v1)
-Off by default. The player-first UI is in freeagent-frontend. No SMS preferences, billing feature flags, or existing channel behavior change.
+The server feature flag defaults to off. Once enabled, registered player devices receive all eligible topics unless the user turns them off.
 
 ## Configure
 Set these on the **API** only after a reviewed staging test:
@@ -10,14 +10,18 @@ Set these on the **API** only after a reviewed staging test:
 The public key is returned by the authenticated config endpoint. No frontend key/env is required. Feature activation explicitly creates unique indexes on the new PushDevice and PushDeliveryReceipt collections, not on existing collections. A mismatched/invalid key pair or missing settings leaves the capability disabled. Use separate test credentials and database; do not generate replacement production keys casually (existing subscriptions require re-enrolment).
 
 ## Routes
+The [notification preferences and event inventory](notification-preferences.md) cover all nine player topics. Each supported channel defaults to on unless the user has saved an opt-out.
+
 All paths under authenticated `/api/v1/notification`. Bearer-authenticated account owner only; no support impersonation or internal API key.
 - GET `/push/config`: { enabled, publicKey, profileId }; v1 only active verified athlete-profile owners, excluding test athlete records.
+- GET `/push/announcements/:id` returns the recipient’s announcement for a valid, unexpired delivery receipt.
+- POST `/push/receipts/:id/opened` marks the exact linked bell item read for the signed-in user and athlete profile. Returns 204 for repeat taps, missing rows, expired receipts or an owner mismatch. Receipts expire after seven days. Device-only alerts, reminder markers and test pushes omit the acknowledgement ID.
 - GET `/subscriptions`: current user's sanitized devices (id, installationId, bound profileId, display name, registration dates), no endpoint/key disclosure.
 - POST `/subscriptions`: { installationId: UUIDv4, deviceName, subscription: PushSubscription JSON }. Idempotent upsert by owner, portal and installation; 12 atomic slots/account and globally unique endpoint; no silent endpoint ownership transfer.
 - DELETE `/subscriptions/:id` or DELETE `/subscriptions` with { endpoint }: removes only the authenticated user's device, idempotent.
 - POST `/test`: { deviceId }; one selected owned device, at most once/minute/device, plus per-account write limit. Accepted means provider acceptance, not proof it appeared on the device.
 
-Push triggers: actual active unread athlete-directed message events (test-team checked again; no conversation-start push), scout feedback and approved reports, payment failure account update. Generic lock-screen copy and allowlisted player paths. Devices belong to the authenticated user and a portal, with a server-resolved profile context. They are never owned by a profile. Profile-scoped player events additionally verify the current athlete owner/profile link; future Team fanout must resolve currently authorized members and their scopes before selecting Team-portal devices. Account events target only their auth user. Each event/device receives one atomic dedupe receipt (7-day TTL); transient errors are not automatically replayed. Expired endpoints (404/410) are removed. Remaining channels remain authoritative. Push service HTTPS destinations are restricted to known browser push-provider hosts, no redirects. Never log subscription URLs, keys, private VAPID key or provider response text.
+Failed payments remain mandatory. Generic lock-screen copy and allowlisted player paths. Devices belong to the authenticated user and a portal, with a server-resolved profile context. They are never owned by a profile. Profile-scoped player events additionally verify the current athlete owner/profile link; future Team fanout must resolve currently authorized members and their scopes before selecting Team-portal devices. Account events target only their auth user. Each event/device receives one atomic dedupe receipt (7-day TTL); transient errors are not automatically replayed. Expired endpoints (404/410) are removed. Remaining channels remain authoritative. Push service HTTPS destinations are restricted to known browser push-provider hosts, no redirects. Never log subscription URLs, keys, private VAPID key or provider response text.
 
 ## Staging acceptance
 Use synthetic athlete and team identities in an isolated environment, not real athlete conversations. A synthetic test profile must be a normal privately seeded athlete account in staging (test-flagged athletes/teams are excluded from real alert delivery). Test push to a controlled subscribed device only, Android Chrome, iOS 16.4+ installed app, desktop Chrome/Edge, permission denied, device removal, explicit logout/account switch, invalid/expired endpoint, duplicate event, mismatched ownership, and account notification alongside existing channels. Verify test notification on screen. Do not enable in production until approved.

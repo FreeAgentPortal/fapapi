@@ -1,6 +1,6 @@
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { EmailService } from '../email/EmailService';
-import Notification from '../model/Notification';
+import { deliverContacts, deliverNotification } from '../services/NotificationDelivery.service';
 import { ModelKey, ModelMap } from '../../../utils/ModelMap';
 import { SMSService } from '../sms/SMSService';
 import User from '../../auth/model/User';
@@ -51,7 +51,6 @@ export default class AthleteEventHandler {
 
   /**
    * Send profile incomplete SMS notification
-   * Expects notification settings to be passed in event data
    */
   private async sendProfileIncompleteSMS(event: any): Promise<void> {
     try {
@@ -61,13 +60,6 @@ export default class AthleteEventHandler {
         return;
       }
 
-      // Check the notificationSettings passed in the event
-      if (!event.notificationSettings?.accountNotificationSMS) {
-        console.info(`[Notification]: User ${event.userId} has [accountNotificationSMS] SMS alerts disabled, skipping SMS notification`);
-        return;
-      }
-
-      // Send the SMS
       await SMSService.sendSMS({
         to: event.phoneNumber,
         data: {
@@ -89,8 +81,14 @@ export default class AthleteEventHandler {
   profileIncomplete = async (event: any) => {
     console.info(`[Notification]: Sending profile incomplete alert to ${event.email}`);
 
-    // Send email and SMS notifications in parallel
-    await Promise.all([this.sendProfileIncompleteEmail(event), this.sendProfileIncompleteSMS(event)]);
+    const user = await User.findOne({ _id: event.userId?._id ?? event.userId, isActive: { $ne: false } })
+      .select('notificationSettings email phoneNumber').lean();
+    if (!user) return;
+    const current = { ...event, userId: user._id, email: user.email || event.email, phoneNumber: user.phoneNumber };
+    await Promise.all(deliverContacts(user, 'profile', {
+      email: () => this.sendProfileIncompleteEmail(current),
+      sms: () => this.sendProfileIncompleteSMS(current),
+    }));
 
     console.info(`[Notification]: Profile incomplete alert processing completed for ${event.email}`);
   };
@@ -137,14 +135,11 @@ export default class AthleteEventHandler {
         : `${agentDisplayName} invited you to representation on Free Agent.`;
 
       await Promise.all([
-        Notification.insertNotification(
-          recipientUserId as any,
-          event.invitedByUserId as any,
-          'New representation invitation',
-          message,
-          'agent.representation.invited',
-          event.assignmentId as any
-        ),
+        deliverNotification({
+          userId: recipientUserId, senderId: event.invitedByUserId, athleteId: event.athleteProfileId,
+          type: 'agent.representation.invited', entityId: event.assignmentId,
+          description: 'New representation invitation', message,
+        }),
         this.sendRepresentationInviteEmailPlaceholder(athleteUser, event, agentDisplayName),
       ]);
 
@@ -155,23 +150,19 @@ export default class AthleteEventHandler {
   };
 
   managedAthleteUpdated = async (event: ManagedAthleteNotificationRequestedEvent) => {
-    await Notification.insertNotification(
-      event.userTo as any,
-      event.userFrom as any,
-      event.description,
-      event.message,
-      event.notificationType,
-      event.entityId as any,
-      event.outboxId
-    );
+    await deliverNotification({
+      userId: event.userTo, senderId: event.userFrom, type: event.notificationType,
+      athleteId: event.notificationType === 'agent.athlete-profile.updated' ? event.entityId : undefined,
+      entityId: event.entityId, dedupeKey: event.outboxId, description: event.description, message: event.message,
+    });
   };
 
   athleteViewRecorded = async (event: any) => {
     console.info(`[Notification]: Recording athlete view notification for athlete ${event.athleteId}`);
     try {
       // we need to locate the profile, then locate the billing information
-      const athleteProfile = await this.modelMap['athlete'].findById(event.athleteId).populate('user');
-      if (!athleteProfile) {
+      const athleteProfile = await this.modelMap['athlete'].findById(event.athleteId).select('userId');
+      if (!athleteProfile?.userId) {
         console.warn(`[Notification]: Athlete profile not found for ${event.athleteId}, skipping athlete view notification`);
         return;
       }
@@ -190,20 +181,14 @@ export default class AthleteEventHandler {
         return;
       }
       const canSeeViewers = plan.features.includes('view_profile_viewers');
-      if (canSeeViewers) {
-        // get the viewer profile to include in the notification
-        const viewerProfile = await this.modelMap['team'].findById(event.viewerId).lean();
-        const viewerName = viewerProfile ? (viewerProfile as any).name : 'A team';
-        await Notification.insertNotification(
-          event.athleteId,
-          undefined as any,
-          `A new view on your profile has been recorded by ${viewerName}.`,
-          'TBD',
-          'athlete.view.recorded',
-          event.viewerId
-        );
-      }
-      await Notification.insertNotification(event.athleteId, undefined as any, 'A new view on your profile has been recorded.', 'TBD', 'athlete.view.recorded', event.viewerId);
+      const viewer = canSeeViewers ? await this.modelMap['team'].findById(event.viewerId).lean() : null;
+      const message = canSeeViewers
+        ? `${(viewer as any)?.name || 'A team'} viewed your profile.`
+        : 'Someone viewed your profile.';
+      await deliverNotification({
+        userId: athleteProfile.userId, athleteId: event.athleteId, type: 'athlete.view.recorded',
+        entityId: event.viewerId, eventId: event.viewId ?? new Types.ObjectId(), message,
+      });
     } catch (error) {
       console.error(`[Notification]: Error recording athlete view notification for athlete ${event.athleteId}:`, error);
     }

@@ -2,6 +2,8 @@ import { Response } from 'express';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
+import Notification from '../model/Notification';
+import { PUSH_RECEIPT_TTL_SECONDS, PushDeliveryReceipt } from '../model/PushDeliveryReceipt';
 import { PushDeviceService } from '../services/PushDevice.service';
 import { eligiblePlayerProfile, pushConfig, webPushService } from '../services/WebPush.service';
 import { Types } from 'mongoose';
@@ -38,6 +40,34 @@ async function eligible(req: AuthenticatedRequest) {
 }
 
 export class PushDeviceHandler {
+  opened = guarded(async (req: AuthenticatedRequest, res: Response) => {
+    const userId = actor(req);
+    const id = String(req.params.id);
+    const profileId = req.user.profileRefs?.athlete;
+    if (!Types.ObjectId.isValid(id)) throw new ErrorUtil('Invalid delivery receipt.', 400);
+
+    const receipt = profileId && await PushDeliveryReceipt.findOne({
+      _id: id, 'bell.userId': userId, 'bell.profileId': profileId,
+      createdAt: { $gt: new Date(Date.now() - PUSH_RECEIPT_TTL_SECONDS * 1000) },
+    }).select('+bell').lean();
+    if (receipt && receipt.bell) {
+      await Notification.updateOne({
+        _id: receipt.bell.notificationId, userTo: userId, opened: false, reminderOnly: { $ne: true },
+      }, { $set: { opened: true } });
+    }
+    // Identical response for replays, expired receipts and other owners.
+    return res.status(204).end();
+  });
+
+  announcement = guarded(async (req: AuthenticatedRequest, res: Response) => {
+    const userId = actor(req);
+    const id = String(req.params.id);
+    if (!Types.ObjectId.isValid(id)) throw new ErrorUtil('Announcement unavailable.', 404);
+    const bell = await Notification.findOne({ _id: id, userTo: userId, notificationType: 'system.alert' })
+      .select('description message').lean();
+    const payload = bell ? { title: bell.description, message: bell.message } : await webPushService.readAnnouncement(userId, id);
+    return res.set('Cache-Control', 'private, no-store').json({ success: true, payload });
+  });
   config = guarded(async (req: AuthenticatedRequest, res: Response) => {
     const config = pushConfig();
     const profileId = config ? await eligiblePlayerProfile(actor(req)) : null;

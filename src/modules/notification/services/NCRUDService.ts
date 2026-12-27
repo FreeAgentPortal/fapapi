@@ -3,7 +3,10 @@ import { Types } from 'mongoose';
 import { NextFunction, Response } from 'express';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
-import { CRUDService } from '../../../utils/baseCRUD';
+import { CRUDService, PaginationOptions } from '../../../utils/baseCRUD';
+import { allowsNotification } from './NotificationPreferences.service';
+import { MessageModel } from '../../messaging/models/Message';
+import { playerNotificationPath } from '../utils/playerNotificationPath';
 import { NCRUDHandler } from '../handler/NCRUDHandler';
 
 export class NCRUDService extends CRUDService {
@@ -11,6 +14,76 @@ export class NCRUDService extends CRUDService {
     return req.imposter ? { userTo: new Types.ObjectId(req.imposter.teamId) } : undefined;
   }
   protected scopedFilters = ['opened'];
+
+  protected async beforeFetchAll(options: PaginationOptions) {
+    options.filters.push({ reminderOnly: { $ne: true } });
+  }
+
+  // The player bell stores message IDs for reminder deduplication. Resolve the
+  // conversation in one batch, including notifications created before deep links.
+  public playerInbox = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (req.imposter || req.headers['x-service-name'] !== 'athlete') return next();
+    const profileId = req.user.profileRefs?.athlete;
+    const recipients = [req.user._id, ...Object.values(req.user.profileRefs ?? {})]
+      .filter((value): value is string => Boolean(value && Types.ObjectId.isValid(value)))
+      .map((value) => new Types.ObjectId(value));
+    const page = Math.max(1, Math.floor(Number(req.query.pageNumber) || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.pageLimit) || 10)));
+    const [result] = await (this.handler as NCRUDHandler).fetchAll({
+      filters: [{ userTo: { $in: recipients }, reminderOnly: { $ne: true } }],
+      query: [],
+      page,
+      limit,
+      sort: { createdAt: -1, _id: -1 },
+    });
+    const ids = result.entries
+      .filter((item) => item.notificationType === 'message')
+      .map((item) => item.entityId)
+      .filter(Boolean);
+    const messages =
+      ids.length && profileId
+        ? await MessageModel.find({
+            _id: { $in: ids },
+            'receiver.role': 'athlete',
+            'receiver.profile': profileId,
+            status: 'active',
+          })
+            .select('conversation')
+            .lean()
+        : [];
+    const conversations = new Map(messages.map((message) => [String(message._id), message.conversation]));
+    const payload = result.entries.map((item) => ({
+      ...item,
+      playerPath: playerNotificationPath(item.notificationType, {
+        entityId: item.entityId,
+        conversationId: conversations.get(String(item.entityId)),
+        eventId: item.dedupeKey?.match(/^(?:post\.comment|support):([a-f\d]{24})$/i)?.[1],
+        announcementId: item._id,
+      }),
+    }));
+    const totalCount = result.metadata[0]?.totalCount ?? 0;
+    const pages = Math.ceil(totalCount / limit);
+    return res.json({
+      success: true,
+      payload,
+      metadata: {
+        page,
+        limit,
+        totalCount,
+        pages,
+        prevPage: page > 1 ? page - 1 : 0,
+        nextPage: page < pages ? page + 1 : 0,
+      },
+    });
+  });
+
+  public checkDelivery = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const { userTo, notificationType } = req.body;
+    if (userTo && !(await allowsNotification(String(userTo), notificationType, 'bell'))) {
+      return res.status(201).json({ success: true });
+    }
+    next();
+  });
 
   public openedOnly = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
     if (req.imposter) req.body = { opened: true };

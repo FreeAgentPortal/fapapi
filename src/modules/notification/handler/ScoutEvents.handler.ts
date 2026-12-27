@@ -2,17 +2,18 @@ import { Model } from 'mongoose';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import Notification from '../model/Notification';
 import { ModelMap } from '../../../utils/ModelMap';
-import { webPushService } from '../services/WebPush.service';
+import { deliverNotification } from '../services/NotificationDelivery.service';
 
 export default class ScoutEventsHandler {
   modelMap: Record<string, Model<any>> = ModelMap;
   async scoutReviewCompleted(event: any) {
     const athlete = await this.modelMap['athlete'].findById(event.athleteId).select('userId');
     if (!athlete) return;
-    await Notification.insertNotification(athlete.userId, null as any, 'Scout feedback available',
-      event.status === 'declined' ? 'A scout left feedback explaining why they could not rate this portfolio.' : 'A scout left feedback and submitted a report for approval.',
-      'scout_review', event.reviewId, `scout-review:${event.reviewId}`);
-    if (event.reviewId) await webPushService.notifyPlayer(String(athlete.userId), 'scout_review', String(event.reviewId), String(event.athleteId));
+    await deliverNotification({
+      userId: athlete.userId, athleteId: event.athleteId, type: 'scout_review', entityId: event.reviewId,
+      eventId: event.reviewId, dedupeKey: `scout-review:${event.reviewId}`, description: 'Scout feedback available',
+      message: event.status === 'declined' ? 'A scout left feedback explaining why they could not rate this portfolio.' : 'A scout left feedback and submitted a report for approval.',
+    });
   }
 
   async scoutReportDecided(event: any) {
@@ -21,9 +22,11 @@ export default class ScoutEventsHandler {
       this.modelMap['scout_profile'].findById(event.scoutId).select('user'),
     ]);
     if (athlete && event.isApproved) {
-      await Notification.insertNotification(athlete.userId, null as any, 'Scout report approved',
-        'Your new scout report is available.', 'scout_report', event.reportId, `scout-report:${event.reportId}:athlete`);
-      if (event.reportId) await webPushService.notifyPlayer(String(athlete.userId), 'scout_report', String(event.reportId), String(event.athleteId));
+      await deliverNotification({
+        userId: athlete.userId, athleteId: event.athleteId, type: 'scout_report', entityId: event.reportId,
+        eventId: event.reportId, dedupeKey: `scout-report:${event.reportId}:athlete`,
+        description: 'Scout report approved', message: 'Your new scout report is available.',
+      });
     }
     if (scout) {
       await Notification.insertNotification(scout.user, null as any, 'Scout report processed',
@@ -37,13 +40,13 @@ export default class ScoutEventsHandler {
     }
     console.info(`[Notification] Scout report submitted with ID: ${reportId}, Athlete ID: ${athleteId}, Approved: ${isApproved}`);
 
-    // notify the athlete about the report submission, You've been scouted!
-    await Notification.insertNotification(
-      athleteId as any,
+    const athlete = await this.modelMap['athlete'].findById(athleteId).select('userId');
+    if (athlete?.userId) await Notification.insertNotification(
+      athlete.userId,
       null as any,
       'Scout Report Submitted',
       `You've been scouted! Your getting noticed by scouts!`,
-      'system',
+      'scout_report',
       reportId as any
     );
 

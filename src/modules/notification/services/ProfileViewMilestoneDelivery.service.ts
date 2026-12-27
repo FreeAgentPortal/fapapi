@@ -1,3 +1,4 @@
+import { contactDelivery } from './NotificationDelivery.service';
 import { randomUUID } from 'crypto';
 import User from '../../auth/model/User';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
@@ -145,6 +146,7 @@ export class ProfileViewMilestoneDeliveryService {
     const user = await User.findOne({ _id: owner, isActive: { $ne: false } })
       .select('_id firstName fullName email phoneNumber notificationSettings').lean();
     if (!user) return null;
+    if (candidate._id.subjectType === 'athlete' && !(await contactDelivery(user, 'views'))[channel]) return null;
     let to: string;
     if (channel === 'email') {
       if (!user.email || user.notificationSettings?.accountNotificationEmail === false) return null;

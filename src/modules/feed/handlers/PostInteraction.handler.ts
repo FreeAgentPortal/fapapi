@@ -17,10 +17,10 @@ export class PostInteractionHandler {
       const result = await PostReactionModel.findOneAndUpdate(
         { postId: new mongoose.Types.ObjectId(postId), userId: new mongoose.Types.ObjectId(userId) },
         { reactionType },
-        { upsert: true, new: true, session }
+        { upsert: true, new: true, includeResultMetadata: true, session }
       );
 
-      const isNew = result.createdAt.getTime() === new Date().getTime();
+      const isNew = Boolean(result.lastErrorObject?.upserted);
 
       // If it's a new reaction, increment the counter
       if (isNew) {
@@ -28,7 +28,7 @@ export class PostInteractionHandler {
       }
 
       await session.commitTransaction();
-      return { isNew, reaction: result };
+      return { isNew, reaction: result.value };
     } catch (error) {
       await session.abortTransaction();
       throw error;
