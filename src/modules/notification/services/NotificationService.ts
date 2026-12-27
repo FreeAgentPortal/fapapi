@@ -15,6 +15,7 @@ import NProfileViewEventsService from './NProfileViewEvents.service';
 import NInterestService from './NInterestService';
 import { eventBus } from '../../../lib/eventBus';
 import { onPostActivity } from '../handler/PostActivity.handler';
+import { onSigningReviewed, onSigningSubmitted } from '../handler/SigningEvents.handler';
 
 export default class NotificationService {
   constructor(
@@ -47,5 +48,7 @@ export default class NotificationService {
     this.nprofileViewEventsService.init();
     this.ninterestService.init();
     eventBus.subscribe('feed.post.interaction', onPostActivity);
+    eventBus.subscribe('signing.submitted', onSigningSubmitted);
+    eventBus.subscribe('signing.reviewed', onSigningReviewed);
   }
 }

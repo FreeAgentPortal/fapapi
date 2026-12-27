@@ -10,7 +10,7 @@ export class NCRUDHandler extends CRUDHandler<NotificationType> {
     super(Notification);
   }
 
-  async updateAll(userId: string): Promise<{ success: boolean }> {
+  async updateAll(userId: string, scope: object): Promise<{ success: boolean }> {
     // update all notifications to read for user
     const user = await this.modelMap['user'].findById(userId).lean();
     const profileRefValues = Object.values(user.profileRefs).filter(Boolean) as string[];
@@ -21,6 +21,7 @@ export class NCRUDHandler extends CRUDHandler<NotificationType> {
           $in: [user._id, ...profileRefValues],
         },
         opened: false,
+        ...scope,
       },
       { $set: { opened: true } }
     );

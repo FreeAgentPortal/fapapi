@@ -9,11 +9,33 @@ import { MessageModel } from '../../messaging/models/Message';
 import { playerNotificationPath } from '../utils/playerNotificationPath';
 import { NCRUDHandler } from '../handler/NCRUDHandler';
 
+const signingAlerts = {
+  admin: ['signing.submitted'],
+  athlete: ['signing.athlete.approved', 'signing.athlete.rejected'],
+  team: ['signing.team.approved', 'signing.team.rejected'],
+};
+const allSigningAlerts = Object.values(signingAlerts).flat();
+const excludeSigningAlerts = { notificationType: { $nin: allSigningAlerts } };
+
+function inboxRecipients(req: AuthenticatedRequest) {
+  return [req.user._id, ...Object.values(req.user.profileRefs ?? {})]
+    .filter((value): value is string => Boolean(value && Types.ObjectId.isValid(value)))
+    .map(value => new Types.ObjectId(value));
+}
+
 export class NCRUDService extends CRUDService {
   protected resourceScope(req: AuthenticatedRequest) {
-    return req.imposter ? { userTo: new Types.ObjectId(req.imposter.teamId) } : undefined;
+    if (req.imposter) return { userTo: new Types.ObjectId(req.imposter.teamId), ...excludeSigningAlerts };
+    const role = req.headers['x-service-name'];
+    const inbox = role === 'admin'
+      ? { userTo: { $in: inboxRecipients(req) }, ...excludeSigningAlerts }
+      : excludeSigningAlerts;
+    if (role !== 'athlete' && role !== 'team' && role !== 'admin') return inbox;
+    if (role === 'admin' && !req.user.permissions?.includes('admin')) return inbox;
+    // A linked profile must not read or dismiss another portal's signing alerts.
+    return { $or: [inbox, { userTo: new Types.ObjectId(req.user._id), notificationType: { $in: signingAlerts[role] } }] };
   }
-  protected scopedFilters = ['opened'];
+  protected scopedFilters = ['opened', 'userTo', 'userFrom', 'notificationType', 'entityId', 'createdAt', 'updatedAt', '_id'];
 
   protected async beforeFetchAll(options: PaginationOptions) {
     options.filters.push({ reminderOnly: { $ne: true } });
@@ -24,13 +46,11 @@ export class NCRUDService extends CRUDService {
   public playerInbox = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (req.imposter || req.headers['x-service-name'] !== 'athlete') return next();
     const profileId = req.user.profileRefs?.athlete;
-    const recipients = [req.user._id, ...Object.values(req.user.profileRefs ?? {})]
-      .filter((value): value is string => Boolean(value && Types.ObjectId.isValid(value)))
-      .map((value) => new Types.ObjectId(value));
+    const recipients = inboxRecipients(req);
     const page = Math.max(1, Math.floor(Number(req.query.pageNumber) || 1));
     const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.pageLimit) || 10)));
     const [result] = await (this.handler as NCRUDHandler).fetchAll({
-      filters: [{ userTo: { $in: recipients }, reminderOnly: { $ne: true } }],
+      filters: [{ userTo: { $in: recipients }, reminderOnly: { $ne: true } }, this.resourceScope(req)],
       query: [],
       page,
       limit,
@@ -79,13 +99,19 @@ export class NCRUDService extends CRUDService {
 
   public checkDelivery = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const { userTo, notificationType } = req.body;
+    if (allSigningAlerts.includes(notificationType)) {
+      return res.status(403).json({ message: 'Signing alerts are created by the review workflow.' });
+    }
     if (userTo && !(await allowsNotification(String(userTo), notificationType, 'bell'))) {
       return res.status(201).json({ success: true });
     }
     next();
   });
 
-  public openedOnly = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  public openedOnly = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (allSigningAlerts.includes(req.body?.notificationType)) {
+      return res.status(403).json({ message: 'Signing alerts are created by the review workflow.' });
+    }
     if (req.imposter) req.body = { opened: true };
     next();
   });
@@ -107,10 +133,10 @@ export class NCRUDService extends CRUDService {
   public updateAll = asyncHandler(async (req: Request & AuthenticatedRequest, res: Response): Promise<Response> => {
     try {
       if (req.imposter) {
-        await Notification.updateMany({ userTo: req.imposter.teamId, opened: false }, { $set: { opened: true } });
+        await Notification.updateMany({ ...this.resourceScope(req), opened: false }, { $set: { opened: true } });
         return res.json({ success: true });
       }
-      const results = await this.handler.updateAll(req.user._id);
+      const results = await this.handler.updateAll(req.user._id, this.resourceScope(req));
       return res.status(200).json({ success: true, data: results.data, message: 'All resources updated successfully.' });
     } catch (err) {
       console.error('Error updating all resources:', err);

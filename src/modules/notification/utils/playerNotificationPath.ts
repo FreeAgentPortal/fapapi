@@ -17,6 +17,9 @@ export function playerNotificationPath(type: string, target: Target): string {
   const event = id(target.eventId);
   const announcement = id(target.announcementId);
   switch (type) {
+    case 'signing.athlete.approved':
+    case 'signing.athlete.rejected':
+      return '/signings';
     case 'message':
       return conversation ? '/messages/' + conversation + (entity ? '?message=' + entity : '') : '/messages';
     case 'post.comment':
