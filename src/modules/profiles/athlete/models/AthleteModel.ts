@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import type { AthleteConnections } from '../utils/connections';
 
 export interface IAthlete extends Document {
   _id: mongoose.Types.ObjectId;
@@ -6,6 +7,7 @@ export interface IAthlete extends Document {
   userId: mongoose.Types.ObjectId;
   fullName: string; 
   contactNumber?: string;
+  connections?: AthleteConnections;
   email?: string;
   birthPlace?: {
     city: string;
@@ -79,6 +81,13 @@ const AthleteSchema = new Schema<IAthlete>(
     fullName: { type: String, required: true },
     sport: { type: String, trim: true, lowercase: true, default: 'football' },
     contactNumber: { type: String },
+    connections: {
+      type: new Schema<AthleteConnections>({
+        whatsapp: String, instagram: String, x: String, tiktok: String,
+        facebook: String, linkedin: String, youtube: String,
+      }, { _id: false }),
+      select: false,
+    },
     email: { type: String, lowercase: true, trim: true },
     birthPlace: {
       city: { type: String },

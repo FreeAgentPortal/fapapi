@@ -1,3 +1,4 @@
+import { trackAiAccess } from './aiAccessVersion';
 import mongoose, { Types } from 'mongoose';
 import { ObjectId } from 'mongoose';
 import { FeatureType } from './FeatureSchema';
@@ -73,4 +74,5 @@ const Schema = new mongoose.Schema(
   }
 );
 
+trackAiAccess(Schema, 'plan');
 export default mongoose.model<PlanType>('Plan', Schema);

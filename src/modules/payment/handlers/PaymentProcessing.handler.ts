@@ -588,6 +588,7 @@ export default class PaymentProcessingHandler {
       type: 'payment',
       amount: amount,
       currency: 'USD',
+      renewalDue: description === 'Scheduled subscription payment' ? billingAccount.smartRetries?.dueDate ?? billingAccount.nextBillingDate : undefined,
       description: description || (plan ? `${billingAccount.isYearly ? 'Annual' : 'Monthly'} subscription payment for ${plan.name}` : 'Payment processed successfully'),
       revenueCategory,
       planInfo: plan
@@ -642,6 +643,7 @@ export default class PaymentProcessingHandler {
       type: 'payment',
       amount: amount,
       currency: 'USD',
+      renewalDue: description === 'Scheduled subscription payment' ? billingAccount.smartRetries?.dueDate ?? billingAccount.nextBillingDate : undefined,
       description: description || (plan ? `Failed ${billingAccount.isYearly ? 'annual' : 'monthly'} subscription payment for ${plan.name}` : 'Payment processing failed'),
       revenueCategory,
       planInfo: plan

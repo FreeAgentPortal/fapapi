@@ -58,6 +58,7 @@ export interface ReceiptType extends mongoose.Document {
   };
 
   // Audit
+  renewalDue?: Date;
   transactionDate: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -68,6 +69,7 @@ export interface ReceiptType extends mongoose.Document {
  */
 const ReceiptSchema = new mongoose.Schema(
   {
+    renewalDue: Date,
     transactionId: {
       type: String,
       required: true,

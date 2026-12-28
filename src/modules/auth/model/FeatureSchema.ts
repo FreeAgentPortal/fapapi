@@ -1,3 +1,4 @@
+import { trackAiAccess } from './aiAccessVersion';
 import mongoose, { ObjectId, Schema } from 'mongoose';
 
 export interface FeatureType extends mongoose.Document {
@@ -35,4 +36,5 @@ const schema = new Schema<ModelAttributes>(
   }
 );
 
+trackAiAccess(schema, 'feature');
 export default mongoose.model<FeatureType>('Feature', schema);

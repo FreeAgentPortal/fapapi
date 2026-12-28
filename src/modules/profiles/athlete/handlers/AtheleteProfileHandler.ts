@@ -4,8 +4,21 @@ import BillingAccount from '../../../auth/model/BillingAccount';
 import mongoose from 'mongoose';
 import { CRUDHandler, PaginationOptions } from '../../../../utils/baseCRUD';
 import { BillingValidator } from '../../../../utils/billingValidation';
+import { normalizeConnections } from '../utils/connections';
 
 const citizenshipFields = ['citizenships', 'dualCitizenship', 'hasPassport'] as const;
+const privateFields = [...citizenshipFields, 'connections'] as const;
+
+export function hasConnections(input: object) {
+  return Object.keys(input).some(key => key === 'connections' || key.startsWith('connections.'));
+}
+
+function validateConnections(data: Partial<IAthlete>) {
+  if (Object.keys(data).some(key => key.startsWith('connections.'))) {
+    throw new ErrorUtil('Update connections together.', 422);
+  }
+  if (data.connections !== undefined) data.connections = normalizeConnections(data.connections);
+}
 
 export function hasCitizenshipFields(input: object) {
   return Object.keys(input).some(key => citizenshipFields.some(field => key === field || key.startsWith(field + '.')));
@@ -76,6 +89,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
    */
   async beforeCreate(data: IAthlete): Promise<void> {
     delete data.isTestAccount;
+    validateConnections(data);
     validateCitizenship(data);
     const existing = await this.Schema.findOne({ userId: data.userId });
     if (existing) {
@@ -86,6 +100,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
   async beforeUpdate(_id: string, data: Partial<IAthlete>): Promise<void> {
     // Only the dedicated admin action can change search visibility.
     delete data.isTestAccount;
+    validateConnections(data);
     validateCitizenship(data);
   }
 
@@ -110,7 +125,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
         $match: { _id: new mongoose.Types.ObjectId(id) },
       },
       // Aggregations bypass the schema's select exclusions.
-      ...(id === ownerProfileId ? [] : [{ $unset: [...citizenshipFields] }]),
+      ...(id === ownerProfileId ? [] : [{ $unset: [...privateFields] }]),
       {
         // find all subscriptions for the athlete,
         // each subscription will have a subscriber.profileId which is the athlete's profileId
@@ -145,7 +160,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
     const pages = await super.fetchAll(options);
     for (const page of pages) {
       for (const athlete of page.entries) {
-        for (const field of citizenshipFields) delete athlete[field];
+        for (const field of privateFields) delete athlete[field];
       }
     }
     return pages;
@@ -154,7 +169,7 @@ export class AthleteProfileHandler extends CRUDHandler<IAthlete> {
 
 export class PublicAthleteDirectoryHandler extends AthleteProfileHandler {
   async fetchAll(options: PaginationOptions) {
-    if ([...options.filters, ...options.query, options.sort].some(hasCitizenshipFields)) {
+    if ([...options.filters, ...options.query, options.sort].some(input => hasCitizenshipFields(input) || hasConnections(input))) {
       throw new ErrorUtil('Cannot search by private profile fields.', 400);
     }
     return super.fetchAll({
@@ -171,13 +186,19 @@ export class TeamAthleteDirectoryHandler extends CRUDHandler<IAthlete> {
   }
 
   async fetchAll(options: PaginationOptions) {
+    if ([...options.filters, ...options.query, options.sort].some(hasConnections)) {
+      throw new ErrorUtil('Cannot search by contact connections.', 400);
+    }
     const pages = await super.fetchAll({
       ...options,
       filters: [...options.filters, { isActive: true, isTestAccount: { $ne: true } }],
     });
     // Passport status belongs on the individual athlete's overview.
     for (const page of pages) {
-      for (const athlete of page.entries) delete athlete.hasPassport;
+      for (const athlete of page.entries) {
+        delete athlete.hasPassport;
+        delete athlete.connections;
+      }
     }
     return pages;
   }

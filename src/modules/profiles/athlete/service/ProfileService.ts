@@ -3,12 +3,15 @@ import error from '../../../../middleware/error';
 import { AuthenticatedRequest } from '../../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../../middleware/asyncHandler';
 import { ProfileActionsHandler } from '../handlers/ProfileActionsHandler';
-import { hasCitizenshipFields } from '../handlers/AtheleteProfileHandler';
+import { hasCitizenshipFields, hasConnections } from '../handlers/AtheleteProfileHandler';
 
 export default class ProfileService {
   constructor(private readonly handler: ProfileActionsHandler = new ProfileActionsHandler()) {}
 
-  public checkCitizenshipOwner = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  public checkPrivateFieldsOwner = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (hasConnections(req.body ?? {}) && String(req.user.profileRefs?.athlete) !== req.params.id) {
+      return res.status(403).json({ success: false, message: 'Only the athlete can update their connections.' });
+    }
     if (hasCitizenshipFields(req.body ?? {}) && String(req.user.profileRefs?.athlete) !== req.params.id) {
       return res.status(403).json({ success: false, message: 'Only the athlete can update citizenship and passport details.' });
     }

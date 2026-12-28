@@ -49,6 +49,7 @@ export class InterestHandler {
   async expressInterest(input: {
     athleteProfileId: string;
     initiatedByUserId: string;
+    session?: ClientSession;
     teamId: string;
     note?: unknown;
     now?: Date;
@@ -68,9 +69,9 @@ export class InterestHandler {
     let used = 0;
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      const session = await mongoose.startSession();
+      const session = input.session ?? await mongoose.startSession();
       try {
-        await session.withTransaction(async () => {
+        const persist = async () => {
           const current = await AthleteTeamInterestModel.findOne({
             athleteProfile: athlete._id,
             teamProfile: team._id,
@@ -116,14 +117,16 @@ export class InterestHandler {
             );
             interest = created[0];
           }
-        });
+        };
+        if (input.session) await persist();
+        else await session.withTransaction(persist);
         break;
       } catch (err: any) {
-        if (err?.code !== 11000 || attempt === 2) throw err;
+        if (input.session || err?.code !== 11000 || attempt === 2) throw err;
         interest = null;
         used = 0;
       } finally {
-        await session.endSession();
+        if (!input.session) await session.endSession();
       }
     }
 

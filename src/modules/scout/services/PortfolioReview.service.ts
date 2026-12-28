@@ -17,13 +17,11 @@ export class PortfolioReviewService {
     if (!Number.isSafeInteger(page * limit)) fail('Invalid pagination');
     const scout = await this.access.scout(userId, 'scout.reports.create');
     const ownAthlete = await AthleteModel.findOne({ userId }).select('_id');
-    console.log(ownAthlete);
     const [result] = await Portfolio.aggregate([
       ...(ownAthlete ? [{ $match: { athleteId: { $ne: ownAthlete._id } } }] : []),
       ...scoutingQueuePipeline(scout._id),
       { $facet: { entries: [{ $skip: (page - 1) * limit }, { $limit: limit }], metadata: [{ $count: 'count' }] } },
     ]);
-    console.log(result);
     return paged(result?.entries ?? [], result?.metadata?.[0]?.count ?? 0, page, limit);
   }
 
@@ -37,8 +35,7 @@ export class PortfolioReviewService {
       if (existing) return existing;
       if (portfolio.withdrawn || String(portfolio.latestSubmission) !== submissionId) fail('Submission is no longer available for new reviews', 409);
       await this.access.requireEntitled(submission.athleteId, session);
-      // TEMPORARY: disabled for self-review testing; restore after testing.
-      // if (await AthleteModel.exists({ _id: submission.athleteId, userId }).session(session)) fail('Scouts cannot evaluate themselves', 403);
+      if (await AthleteModel.exists({ _id: submission.athleteId, userId }).session(session)) fail('Scouts cannot evaluate themselves', 403);
       const [review] = await Review.create([{ submissionId, athleteId: submission.athleteId, scoutId: scout._id }], { session });
       return review;
     });

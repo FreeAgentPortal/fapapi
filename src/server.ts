@@ -1,6 +1,9 @@
 import express, { Request, Response } from 'express';
 import db from './config/db';
 import apiV1Routes from './route/v1/apiV1Routes';
+import { agentRoutes } from './modules/mcp/route';
+import { browserGuard } from './modules/mcp/middleware/browser';
+import { flushDeliveries } from './modules/mcp/service/outbox';
 import errorHandler from './middleware/error';
 import socketConnection from './socket/socketConnection';
 import executeGitPull from './utils/executeGitPull';
@@ -31,6 +34,8 @@ const notificationService = new NotificationService();
 notificationService.init();
 
 const app = express();
+// Keep OAuth credentials and protocol bodies out of the request logger and global sanitizers.
+app.use(agentRoutes());
 
 const PORT = Number(process.env.PORT) || 5000;
 
@@ -64,7 +69,7 @@ app.use(express.static(path.join(__dirname, '../public')));
 //   next();
 // });
 
-app.use('/api/v1', apiV1Routes);
+app.use('/api/v1', browserGuard, apiV1Routes);
 app.post('/webhook', (req, res) => {
   console.info(`[Server]: Webhook received!`);
   // Process the webhook payload and execute Git pull
@@ -138,5 +143,9 @@ if (cluster.isPrimary) {
   setupWorker(io);
 
   console.info(`[Server]: Worker ${process.pid} ready in ${process.env.NODE_ENV} mode for port ${PORT}`.yellow.bold);
-  cronJobs();
+  if (process.env.FAP_MCP_ENABLED === 'true') {
+    setInterval(() => void flushDeliveries().catch(() => console.warn('MCP notification delivery pending')), 5000).unref();
+  }
+  // Keep the isolated MCP pilot from scheduling billing or outbound jobs.
+  if (process.env.FAP_MCP_PILOT !== 'true') cronJobs();
 }

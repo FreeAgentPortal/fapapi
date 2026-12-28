@@ -45,7 +45,7 @@ router.use(AuthMiddleware.protect);
 
 // Standard CRUD routes
 router.route('/').post(service.create); 
-router.route('/:id').put(profileService.checkCitizenshipOwner, service.updateResource).delete(service.removeResource);
+router.route('/:id').put(profileService.checkPrivateFieldsOwner, service.updateResource).delete(service.removeResource);
 
 router.post('/:playerid/populate-espn', AuthMiddleware.authorizeRoles(['admin', 'developer']) as any, profileService.populateFromEspn);
 router.put('/:id/test-account', AuthMiddleware.authorizeRoles(['admin', 'developer']) as any, profileService.setTestAccount);

@@ -1,3 +1,4 @@
+import { trackAiAccess } from './aiAccessVersion';
 import mongoose from 'mongoose';
 import { ObjectId } from 'mongoose';
 import { UserType } from './User';
@@ -246,4 +247,5 @@ const Schema = new mongoose.Schema(
   }
 );
 
+trackAiAccess(Schema, 'billing');
 export default mongoose.model<BillingAccountType>('Billing', Schema);

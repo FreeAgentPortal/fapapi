@@ -110,7 +110,7 @@ export class ConversationHandler {
     return { conversation, newMessage };
   }
 
-  async sendMessage(conversationId: string, senderId: string, senderProfileId: string, senderRole: ConversationRole, content: string | MessageBody): Promise<IMessage> {
+  async sendMessage(conversationId: string, senderId: string, senderProfileId: string, senderRole: ConversationRole, content: string | MessageBody, outer?: import('mongoose').ClientSession): Promise<IMessage> {
     logger.debug({ conversationId, senderId, senderProfileId, senderRole }, 'sendMessage: initiated');
 
     const scope = { _id: conversationId, ...participantFilter(senderRole, senderProfileId) };
@@ -171,7 +171,7 @@ export class ConversationHandler {
 
     // The state can change during the profile checks above. Claim the still-open
     // thread and insert the message together, before publishing notifications.
-    await ConversationModel.db.transaction(async session => {
+    const persist = async (session: import('mongoose').ClientSession) => {
       const result = await ConversationModel.updateOne(
         { ...scope, ...adminVisible, ...openThread },
         { $push: { messages: message._id }, $set: { lastMessage: message._id } },
@@ -179,7 +179,9 @@ export class ConversationHandler {
       );
       if (!result.matchedCount) throw new ErrorUtil('This conversation is read-only.', 403);
       await message.save({ session });
-    });
+    };
+    if (outer) await persist(outer);
+    else await ConversationModel.db.transaction(persist);
     logger.debug({ conversationId }, 'sendMessage: conversation updated with new message');
 
     return message;

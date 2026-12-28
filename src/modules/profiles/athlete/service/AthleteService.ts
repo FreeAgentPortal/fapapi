@@ -37,7 +37,7 @@ export class TeamAthleteDirectoryService extends CRUDService {
     const { id } = req.params;
     if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: 'Invalid athlete ID.' });
     const athlete = await AthleteModel.findOne({ _id: id, isActive: true, isTestAccount: { $ne: true } })
-      .select('userId fullName email contactNumber agent.name agent.email agent.phone agent.status agent.profile')
+      .select('userId fullName email contactNumber connections agent.name agent.email agent.phone agent.status agent.profile')
       .lean();
     if (!athlete) return res.status(404).json({ message: 'Athlete profile unavailable.' });
 

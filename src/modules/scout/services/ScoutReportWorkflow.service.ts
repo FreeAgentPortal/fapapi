@@ -99,8 +99,7 @@ export class ScoutReportWorkflowService {
     if (data.submissionId || data.reviewId || data.submissionVersion) fail('Use the review report endpoint for portfolio evaluations');
     const athlete = await AthleteModel.findById(id(data.athleteId));
     if (!athlete) fail('Athlete not found', 404);
-    // TEMPORARY: disabled for self-review testing; restore after testing.
-    // if (String(athlete.userId) === userId) fail('Scouts cannot rate themselves', 403);
+    if (String(athlete.userId) === userId) fail('Scouts cannot rate themselves', 403);
     const input = reportInput(data);
     if (!input.sport || !input.league || !input.reportType) fail('Sport, league and report type are required');
     if (input.isDraft === false) ratingFromBreakdown(input.ratingBreakdown);
@@ -137,6 +136,7 @@ export class ScoutReportWorkflowService {
     const result = await transaction(async session => {
       const report = await ScoutReport.findById(id(reportId)).session(session);
       if (!report) fail('Report not found', 404);
+      if (await ScoutModel.exists({ _id: report.scoutId, user: userId }).session(session)) fail('An independent administrator must review this report', 403);
       if (report.isFinalized) {
         if (report.status !== (data.action === 'approve' ? 'approved' : 'denied')) fail('Report was already processed', 409);
         return { report, changed: false };

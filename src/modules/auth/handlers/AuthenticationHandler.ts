@@ -7,6 +7,7 @@ import axios from 'axios';
 import BillingAccount from '../model/BillingAccount';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import SignInLog from '../model/SignInLog';
+import { isAthletePreviewUser } from '../../mcp/util/athletePreview';
 
 export class AuthenticationHandler {
   /**
@@ -105,6 +106,9 @@ export class AuthenticationHandler {
         fullName: foundUser.fullName,
         roles: foundUser.role,
         profileRefs: foundUser.profileRefs,
+        ...(process.env.FAP_MCP_ENABLED === 'true' && isAthletePreviewUser(String(foundUser._id), foundUser.profileRefs)
+          ? { athleteAgentPreview: true }
+          : {}),
         profileImageUrl: foundUser.profileImageUrl,
         acceptedPolicies: foundUser.acceptedPolicies || {},
         notificationSettings: foundUser.notificationSettings || {},
