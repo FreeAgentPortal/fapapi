@@ -12,6 +12,22 @@ For an isolated Codex connection, use the [staging pilot checklist](STAGING.md).
 
 This module exposes Streamable HTTP MCP on the API host. Athlete and administrator connections are separate. A connection has one owner, one registered application and one profile. A verified scout role can add specific scouting operations to an admin connection. An application sharing credentials between assistants appears as one agent in history. Create a separate connection per independently managed agent.
 
+## Annual agent authorization
+
+Each athlete or administrator connection expires one calendar year after creation or explicit reauthorization. Dates use UTC, with February 29 moving to February 28. Existing connections without an expiry use their original creation date. No migration or new environment setting is required. Using an agent, refreshing a token, changing permissions or reactivating a suspended connection never extends the term.
+
+After expiry, open **AI Agents → Connections → Reauthorize**. The owner must still meet all access requirements. This starts a new year with the saved permissions and invalidates old credentials and pending proposals. Interactive apps must reconnect with the existing connection ID. Machine clients receive a new secret. An expired subscription, lost role or revoked grant can stop access earlier.
+
+## Asking in chat
+
+The application handles the conversation and any native confirmation prompts. No browser pairing, device storage or card-specific configuration is required. After deploying, refresh tool discovery on connected clients. Refresh again after changing permissions. Update the API before the portals.
+
+- **Blocked** omits the tool. Only registered tools with a live grant are callable. No agent tool can change an account, subscription, agent permissions or its own authorization, approve historical portal requests, or bypass moderation.
+- **Ask me first** requires the agent to show the precise action, destination and content and obtain permission from its human in the current conversation. The write schema requires `agentConfirmed: true`. Missing or false confirmation fails. The server trusts this declaration and records it separately from a verified reviewer. An agent can misreport it. If the agent cannot ask, it must stop.
+- **Always ask** applies to public posts by athletes or admins, team interest, replies and scouting submissions. These tools can be blocked. An automatic setting is normalized to ask, including on existing grants.
+- **Allow** executes other delegated work subject to the same eligibility, profile, role, input and usage checks. Profile and résumé edits stay configurable per connection. Legacy `review` permissions are treated as `ask`. Old dashboard proposals stay pending until resolved or expired.
+- **Admin profile edits** use a revision check. With automatic completion, an edit touching only blanks runs immediately. A replacement, or any edit set to ask, returns `confirmation_required` with no write to the profile. The agent shows the proposed edit, waits for approval and resends the same operation with `confirmedRevision`. The platform checks the exact payload, connection and affected fields. A conflicting edit requires fresh confirmation. The revision expires after at most 24 hours. Mixed edits stay together.
+
 ## General configuration
 
 1. Use an isolated MongoDB replica set with transactions, majority writes and the indexes declared in `model/` and `handlers/McpRateLimit.handler.ts`. If automatic indexing is disabled, create these indexes through the normal database release process before enabling requests. Check unique indexes for credentials, machine connections, grant plus operation ID, and delivery keys. Start with a test payment environment.
@@ -38,7 +54,7 @@ FAP_BROWSER_GUARD=false
 
 - The owner signs in personally with a verified account, opens **AI Agents**, chooses an approved application, names the connection and sets each tool to blocked, allowed or, for writes, ask first. Copy the connection ID. The management API at `POST /api/v1/mcp/portal` accepts a personal portal JWT and `X-MCP-Portal` set to `athlete` or `admin`. The server checks ownership and live permissions independently.
 - Give the application the resource URL above and its preregistered client ID. Discover protected resource metadata at `/.well-known/oauth-protected-resource/api/v1/mcp` and authorization metadata at `/.well-known/oauth-authorization-server`. Public clients need authorization code with S256 PKCE, a state value, an exact registered callback, scope `agent` and the canonical `resource` on authorization and token requests. HTTPS callbacks and HTTP loopback callbacks are supported. Dynamic client registration is disabled.
-- The owner enters their connection ID and personal credentials on FreeAgentPortal's consent page. Never give the assistant a portal password or JWT. Codes last five minutes, bearer tokens 15 minutes and rotating refresh tokens seven days. Store the replacement refresh token atomically. Reusing a consumed refresh token revokes the family. The resource's `/oauth/revoke` endpoint accepts token revocation.
+- The owner enters their connection ID and personal credentials on FreeAgentPortal's consent page. Never give the assistant a portal password or JWT. Codes last up to five minutes and access tokens up to 15 minutes. Newly issued rotating refresh tokens expire at the fixed connection deadline. Previously issued tokens keep their stored deadline until refreshed. Store the replacement refresh token atomically. Reusing a consumed refresh token revokes the family. The resource's `/oauth/revoke` endpoint accepts token revocation.
 - For a private service, allow machine credentials for one admin, register a dedicated machine client for that user with no callbacks and let that admin create its connection. Store the one-time secret in the service's secret manager. POST form-encoded `grant_type=client_credentials`, client credentials, `scope=agent` and the same `resource` to `/api/v1/mcp/oauth/token`. Request another access token when needed. Rotating the secret invalidates sessions and outstanding approvals.
 - Use MCP `tools/list` to see the connection's available tools and schemas. Agents choose when to poll, summarize and notify their owner. The platform does not run external agents on a schedule.
 
@@ -56,7 +72,7 @@ FAP_BROWSER_GUARD=false
 | Support | `admin.tickets`, `admin.conversation`, `admin.requester` | Independent read permissions. Message text can contain personal details |
 | Billing | `admin.revenue`, `admin.subscription` | Aggregate reporting and individual subscription detail are separate read permissions |
 | Profile audits | `admin.teams`, `admin.athletes`, `admin.professionals` | Selected directory fields |
-| Corrections | `admin.teamEdit`, `admin.athleteEdit` | HTTPS source required. Only safe descriptive blanks can be filled automatically. Replacements and sensitive changes go to review |
+| Corrections | `admin.teamEdit`, `admin.athleteEdit` | HTTPS source required. Permitted blank fields can be filled automatically. Replacements require confirmation in chat |
 | History | `admin.activity`, `admin.adminHistory`, `admin.profileHistory` | Owner, cross-admin including scouting, and cross-athlete visibility are separate |
 | Platform publishing | `admin.publish` | FreeAgentPortal text post with internal owner and agent attribution |
 | Scouting | `scout.research`, `scout.draft`, `scout.submit` | Current scout access, standalone reports and independent human moderation. Listing the review queue requires report creation access |
@@ -67,7 +83,7 @@ For a first-of-month report, call `admin.revenue` with no arguments for the prec
 
 ## Approvals and operations
 
-Give each write a unique `operationId` of 8–96 letters, digits, underscores or hyphens. Only reuse it for the same tool and payload on the same grant. A pending result returns a direct `reviewUrl`. Opening it only displays the proposal. The owner can approve or reject within 24 hours. The server rechecks access and compares affected fields in the write transaction. A new conflicting value requires a new review. Already satisfied fields are skipped. Terminal actions retain retry metadata and discard proposal bodies. The audit log records identities, tools, targets, field names and decisions.
+Give each write a unique `operationId` of 8–96 letters, digits, underscores or hyphens. Only reuse it for the same tool and payload on the same grant. A legacy pending result returns a direct `reviewUrl`. Opening it only displays the proposal. The owner can approve or reject within 24 hours. The server rechecks access and compares affected fields in the write transaction. A new conflicting value requires a new review. Already satisfied fields are skipped. Terminal actions retain retry metadata and discard proposal bodies. The audit log records identities, tools, targets, field names and decisions.
 
 A scheduled cancellation runs through its paid term. Loss of the feature, a disabled plan, ineligible billing or an effective downgrade blocks calls and pending approvals. The previous grant cannot silently resume. Manual reactivation requires current eligibility and fresh credentials. Connections retain their names and settings. Plan identity changes also require reactivation as a conservative safeguard. Use the normal application billing, feature and plan writes. Raw database changes bypass Mongoose version tracking and require separate revocation.
 

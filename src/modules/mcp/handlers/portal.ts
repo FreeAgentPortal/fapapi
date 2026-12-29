@@ -8,11 +8,21 @@ import { athleteAccess, athletePreview, adminAccess } from './McpAccess.handler'
 import { checkPilotUser, pilotTools, pilotUsers, codexCallback, codexClientId, codexSetup } from '../util/pilot';
 import { audit } from './McpAudit.handler';
 import { decide } from './actions';
-import { id, adminKeys, registry, permittedModes, ownerAccess, requireAccess } from '../service/permissions';
+import {
+  id,
+  adminKeys,
+  alwaysAsk,
+  askOnReplacement,
+  registry,
+  permittedModes,
+  ownerAccess,
+  requireAccess,
+} from '../service/permissions';
 import { activity, historyInput } from '../service/read';
 import { McpError } from '../util/McpError';
 import { digest, opaque } from '../util/mcpCredentials';
 import { transaction } from '../util/mcpTransaction';
+import { grantExpiry, nextGrantExpiry } from '../util/grantExpiry';
 
 const label = z
   .string()
@@ -59,17 +69,17 @@ const commands = z.discriminatedUnion('action', [
     action: z.literal('connect'),
     clientId: label,
     name: label,
-    modes: z.record(z.string(), z.enum(['allow', 'review'])),
+    modes: z.record(z.string(), z.enum(['allow', 'ask', 'review'])),
   }),
   z.strictObject({
     action: z.literal('configure'),
     grantId: id,
-    modes: z.record(z.string(), z.enum(['allow', 'review'])),
+    modes: z.record(z.string(), z.enum(['allow', 'ask', 'review'])),
   }),
   z.strictObject({
     action: z.literal('manage'),
     grantId: id,
-    change: z.enum(['pause', 'reactivate', 'revoke', 'rotate']),
+    change: z.enum(['pause', 'reactivate', 'reauthorize', 'revoke', 'rotate']),
   }),
   z.strictObject({
     action: z.literal('decide'),
@@ -86,7 +96,7 @@ async function invalidate(where: object, session: ClientSession) {
     { session }
   );
   await Action.updateMany(
-    { grantId: { $in: ids }, status: 'pending' },
+    { grantId: { $in: ids }, status: { $in: ['pending', 'confirmation_required'] } },
     { $set: { status: 'expired' }, $unset: { input: 1, before: 1 } },
     { session }
   );
@@ -143,7 +153,10 @@ export async function portal(
       .sort({ _id: -1 })
       .lean();
     const usable = [];
+    const now = new Date();
     for (const grant of grants) {
+      grant.expiresAt = grantExpiry(grant.expiresAt, grant.createdAt);
+      grant.expired = grant.expiresAt <= now;
       if (grant.role === 'admin' && String(grant.scoutId) !== String(admin?.scout?._id)) {
         grant.modes = Object.fromEntries(Object.entries(grant.modes).filter(([key]) => !key.startsWith('scout.')));
       }
@@ -154,7 +167,7 @@ export async function portal(
         (grant.kind !== 'machine' || admin?.machine) &&
         apps.some((app) => app.clientId === grant.clientId && app.isActive) &&
         Object.keys(permittedModes(grant.modes, access.allowed)).length;
-      grant.isActive = !!(grant.isActive && eligible);
+      grant.isActive = !!(grant.isActive && eligible && !grant.expired);
       if (grant.isActive) usable.push(grant._id);
     }
     const pending = await Action.find({
@@ -187,7 +200,12 @@ export async function portal(
       allowed: access?.allowed ?? [],
       machine: admin?.machine || false,
       apps,
-      grants,
+      grants: grants.map((grant) => ({
+        ...grant,
+        modes: permittedModes(grant.modes, Object.keys(registry)),
+      })),
+      alwaysAsk: (access?.allowed ?? []).filter((key) => alwaysAsk.has(key)),
+      askOnReplacement: (access?.allowed ?? []).filter((key) => askOnReplacement.has(key)),
       requests,
       applications: manage
         ? await RequestApp.find({ resolved: { $ne: true } })
@@ -265,7 +283,7 @@ export async function portal(
     }
     const grant =
       cmd.action === 'connect'
-        ? new McpGrant({ ...context, clientId: cmd.clientId, name: cmd.name })
+        ? new McpGrant({ ...context, clientId: cmd.clientId, name: cmd.name, expiresAt: nextGrantExpiry() })
         : await McpGrant.findOne({ ...context, _id: cmd.grantId, revokedAt: null }).session(session);
     requireAccess(grant);
     const app = await McpClient.findOne({ clientId: grant.clientId }).session(session);
@@ -275,6 +293,9 @@ export async function portal(
       grant.isActive = false;
       if (change === 'revoke') grant.revokedAt = new Date();
     } else {
+      const expired = grantExpiry(grant.expiresAt, grant.createdAt) <= new Date();
+      if (change === 'reauthorize') requireAccess(expired, 'This connection has not expired.');
+      else requireAccess(!expired, 'Reauthorize this connection before making changes.');
       const current = admin ? await adminAccess(ownerId, session) : await athleteAccess(ownerId, session);
       requireAccess(
         cmd.action === 'connect' || String(grant.profileId) === current.profileId,
@@ -294,7 +315,7 @@ export async function portal(
         grant.scoutId =
           'scout' in current && Object.keys(modes).some((k) => k.startsWith('scout.')) ? current.scout?._id : undefined;
       }
-      if (cmd.action === 'connect' || change === 'reactivate') {
+      if (cmd.action === 'connect' || change === 'reactivate' || change === 'reauthorize') {
         if (grant.scoutId)
           requireAccess(
             'scout' in current && String(grant.scoutId) === String(current.scout?._id),
@@ -304,12 +325,15 @@ export async function portal(
         grant.profileId = current.profileId;
         grant.epoch = 'epoch' in current ? current.epoch : undefined;
         grant.isActive = true;
+        if (change === 'reauthorize') grant.expiresAt = nextGrantExpiry();
         requireAccess(Object.keys(permittedModes(grant.modes, current.allowed)).length);
       }
       if (change === 'rotate') requireAccess(app.kind === 'machine');
     }
     const secret =
-      app.kind === 'machine' && ['connect', 'rotate', 'reactivate'].includes(change) ? opaque() : undefined;
+      app.kind === 'machine' && ['connect', 'rotate', 'reactivate', 'reauthorize'].includes(change)
+        ? opaque()
+        : undefined;
     if (secret) app.secretHash = digest(secret);
     app.useCount++;
     await app.save({ session });
@@ -322,6 +346,11 @@ export async function portal(
       agent: grant.name,
       fields: Object.entries(grant.modes).map(([k, m]) => k + ':' + m),
     });
-    return { grantId: String(grant._id), clientId: app.clientId, secret };
+    return {
+      grantId: String(grant._id),
+      clientId: app.clientId,
+      secret,
+      ...(change === 'reauthorize' && app.kind === 'interactive' ? { status: 'reauthorized' } : {}),
+    };
   });
 }

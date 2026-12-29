@@ -141,22 +141,12 @@ export async function prepare(actor: Actor, key: string, x: any, session: Client
     if (!isTeam) changes = validateManagedProfileUpdate(changes);
     current = doc.toObject();
     if (actor.role === 'admin')
-      forceReview = Object.keys(changes).some(
-        (k) =>
-          ![
-            'bio',
-            'history',
-            'strengths',
-            'weaknesses',
-            'testimony',
-            'college',
-            'highSchool',
-            'location',
-            'league',
-            'coachName',
-          ].includes(k) ||
-          (current[k] != null && current[k] !== '' && stable(current[k]) !== stable(changes[k]))
-      );
+      forceReview = Object.keys(changes).some((key) => {
+        const value = current[key];
+        const empty =
+          value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length);
+        return !empty && stable(value) !== stable(changes[key]);
+      });
     save = async (patch) => {
       requireAccess(
         (await (model as any).updateOne(filter, { $set: patch }, { session, runValidators: true })).matchedCount

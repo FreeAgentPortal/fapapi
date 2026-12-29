@@ -7,7 +7,7 @@ export interface McpConfig {
   hosts: string[];
   origins: string[];
 }
-export type Modes = Record<string, 'allow' | 'review'>;
+export type Modes = Record<string, 'allow' | 'ask' | 'review'>;
 export type Role = 'athlete' | 'admin' | 'scout';
 export interface Actor {
   grantId: string;
@@ -20,6 +20,7 @@ export interface Actor {
   name: string;
   modes: Modes;
   version: number;
+  expiresAt: Date;
   scoutId?: string;
   permissions: string[];
 }

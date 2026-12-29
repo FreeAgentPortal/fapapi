@@ -16,6 +16,7 @@ const auditSchema = new Schema(
     profileId: String,
     agent: String,
     reviewer: String,
+    agentConfirmed: Boolean,
     fields: [String],
     source: String,
   },

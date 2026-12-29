@@ -21,7 +21,7 @@ import { McpOAuthHandler } from '../handlers/McpOAuth.handler';
 import { McpTokenHandler } from '../handlers/McpToken.handler';
 import { digest } from '../util/mcpCredentials';
 import bcrypt from 'bcryptjs';
-import { McpGrant } from '../model/McpGrant';
+import { Action, McpGrant } from '../model/McpGrant';
 import { McpCredential } from '../model/McpCredential';
 import { propose } from '../handlers/actions';
 import { loadActor } from '../handlers/McpAccess.handler';
@@ -217,14 +217,19 @@ test('athlete preview only appears for the selected owner with both linked profi
     delete process.env.FAP_MCP_ATHLETE_PREVIEW_USER;
     expect(await me(owner)).toMatchObject({ athleteAgentPreview: true });
     await User.collection.insertOne({
-      _id: other, email: 'preview-user@example.test', isActive: true,
-      isEmailVerified: true, profileRefs: { athlete: oid() },
+      _id: other,
+      email: 'preview-user@example.test',
+      isActive: true,
+      isEmailVerified: true,
+      profileRefs: { athlete: oid() },
     } as any);
     expect(await me(other)).not.toHaveProperty('athleteAgentPreview');
     await expect(portal(String(other), 'athlete', { action: 'state' })).rejects.toThrow();
     await User.updateOne({ _id: other }, { $set: { 'profileRefs.admin': oid() } });
     expect(await me(other)).not.toHaveProperty('athleteAgentPreview');
-    await expect(portal(String(other), 'athlete', { action: 'request', name: 'Test', url: callback })).rejects.toThrow();
+    await expect(
+      portal(String(other), 'athlete', { action: 'request', name: 'Test', url: callback })
+    ).rejects.toThrow();
     process.env.FAP_MCP_OWNERS = [owner, other].join(',');
     expect(await me(owner)).not.toHaveProperty('athleteAgentPreview');
     process.env.FAP_MCP_ATHLETE_PREVIEW_USER = String(owner);
@@ -317,7 +322,7 @@ test('OAuth, refresh, discovery, isolated quota, silent lapse and manual reactiv
     await client.close();
   }
 });
-test('machine client, reviewed team edit, no duplicate execution, disjoint changes preserved', async () => {
+test('admin edits fill blanks and require chat confirmation for each replacement revision', async () => {
   await manage({ action: 'delegate', adminId: String(admin), allowed: ['admin.teamEdit'], machine: true });
   await manage({
     action: 'register',
@@ -347,32 +352,39 @@ test('machine client, reviewed team edit, no duplicate execution, disjoint chang
       changes: { coachName: 'New' },
       source: 'https://example.test/coach',
     };
-    const result = await client.callTool({ name: 'admin.teamEdit', arguments: input });
-    expect(result.structuredContent).toMatchObject({ result: { status: 'pending' } });
-    const [pending] = (await manage({ action: 'state' })).requests;
+    const edit = (args: Record<string, unknown>) => client.callTool({ name: 'admin.teamEdit', arguments: args });
+    const blank = await edit({ ...input, operationId: 'fillBlank1', changes: { bio: 'A local club' } });
+    expect(blank.structuredContent).toMatchObject({ result: { status: 'applied' } });
+    const result = await edit(input);
+    expect(result.structuredContent).toMatchObject({ result: { status: 'confirmation_required' } });
+    const preview = (result.structuredContent as any).result;
+    expect(preview.reviewUrl).toBeUndefined();
+    expect((await manage({ action: 'state' })).requests).toHaveLength(0);
+    expect((await Team.findById(team))?.coachName).toBe('Original');
+    const confirmed = { ...input, confirmedRevision: preview.confirmedRevision };
+    expect((await edit({ ...confirmed, changes: { coachName: 'Different' } })).isError).toBe(true);
+    expect((await edit({ ...confirmed, operationId: 'wrongOp01' })).isError).toBe(true);
     await Team.updateOne({ _id: team }, { $set: { location: 'Updated' } });
-    const decision = { action: 'decide', requestId: String(pending._id), revision: pending.__v, approve: true };
-    expect((await manage(decision)).status).toBe('applied');
-    expect((await manage(decision)).status).toBe('applied');
+    for (let attempt = 0; attempt < 2; attempt++)
+      expect((await edit(confirmed)).structuredContent).toMatchObject({ result: { status: 'applied' } });
     expect(await Team.findById(team).lean()).toMatchObject({ coachName: 'New', location: 'Updated' });
     const a = await loadActor(g.grantId, g.clientId);
     await expect(
       propose(a, 'admin.teamEdit', { ...input, changes: { coachName: 'Changed' } }, digest(token.access_token))
     ).rejects.toThrow('already used');
-    const second = await client.callTool({
-      name: 'admin.teamEdit',
-      arguments: { ...input, operationId: 'changeCoach2', changes: { coachName: 'Revised' } },
-    });
-    expect(second.structuredContent).toMatchObject({ result: { status: 'pending' } });
-    const [review] = (await manage({ action: 'state' })).requests;
-    const stale = { ...decision, requestId: String(review._id), revision: review.__v };
+    const next = { ...input, operationId: 'changeCoach2', changes: { coachName: 'Revised' } };
+    const second = (await edit(next)).structuredContent as any;
+    const stale = { ...next, confirmedRevision: second.result.confirmedRevision };
     await Team.updateOne({ _id: team }, { $set: { coachName: 'Concurrent' } });
-    expect(await manage(stale)).toMatchObject({ status: 'pending', conflict: true });
-    await expect(manage(stale)).rejects.toThrow('latest changes');
-    const [fresh] = (await manage({ action: 'state' })).requests;
-    expect(fresh.before.coachName).toEqual('Concurrent');
+    const fresh = (await edit(stale)).structuredContent as any;
+    expect(fresh.result).toMatchObject({ status: 'confirmation_required', conflict: true });
+    expect(fresh.result.confirmedRevision).not.toBe(stale.confirmedRevision);
+    expect((await edit(stale)).isError).toBe(true);
+    expect((await Team.findById(team))?.coachName).toBe('Concurrent');
     await Team.updateOne({ _id: team }, { $set: { coachName: 'Revised' } });
-    expect(await manage({ ...stale, revision: fresh.__v })).toMatchObject({ status: 'satisfied' });
+    expect(
+      (await edit({ ...next, confirmedRevision: fresh.result.confirmedRevision })).structuredContent
+    ).toMatchObject({ result: { status: 'satisfied' } });
     await manage({ action: 'manage', change: 'revoke', grantId: g.grantId });
     expect(await McpGrant.exists({ _id: g.grantId, isActive: true })).toBeNull();
     expect(await McpCredential.exists({ grantId: g.grantId, revokedAt: null })).toBeNull();
@@ -419,7 +431,7 @@ test('athlete writes are bound to the profile, enforce quota and cannot survive 
     name: 'Player bot',
     modes: {
       'athlete.profile.read': 'allow',
-      'athlete.profile.update': 'allow',
+      'athlete.profile.update': 'ask',
       'athlete.interest': 'allow',
       'athlete.publish': 'review',
       'athlete.quota': 'allow',
@@ -457,10 +469,25 @@ test('athlete writes are bound to the profile, enforce quota and cannot survive 
   try {
     const call = (name: string, args: object) => client.callTool({ name, arguments: { ...args } });
     const data = { operationId: 'myProfile1', changes: { bio: 'A new biography' } };
+    const tools = (await client.listTools()).tools;
+    const profile = tools.find((t) => t.name === 'athlete.profile.update');
+    expect(profile?.description).toContain('Ask first');
+    expect(profile?.inputSchema.required).toContain('agentConfirmed');
+    expect(tools.find((t) => t.name === 'athlete.resume.update')?.inputSchema.required).not.toContain('agentConfirmed');
+    expect(tools.some((t) => t.name.startsWith('admin.'))).toBe(false);
+    await expect(
+      call('admin.publish', { operationId: 'blocked01', body: 'Blocked', agentConfirmed: true })
+    ).rejects.toThrow('Tool admin.publish not found');
+    expect((await call('athlete.profile.update', data)).isError).toBe(true);
+    expect((await AthleteModel.findById(athlete).lean())?.bio).not.toEqual(data.changes.bio);
     expect(writes['athlete.profile.update'].safeParse({ ...data, targetId: String(team) }).success).toBe(false);
-    expect((await call('athlete.profile.update', data)).structuredContent).toMatchObject({
+    expect((await call('athlete.profile.update', { ...data, agentConfirmed: true })).structuredContent).toMatchObject({
       result: { status: 'applied' },
     });
+    const events = await player({ action: 'history', scope: 'admin.activity', filters: { page: 1 } });
+    const applied = events.entries.find((e: any) => e.operationId === data.operationId && e.event === 'applied');
+    expect(applied.agentConfirmed).toBe(true);
+    expect(applied.reviewer).toBeUndefined();
     expect((await AthleteModel.findById(athlete).lean())?.bio).toEqual(data.changes.bio);
     expect((await call('athlete.profile.read', {})).structuredContent).toMatchObject({
       result: { bio: data.changes.bio },
@@ -474,7 +501,13 @@ test('athlete writes are bound to the profile, enforce quota and cannot survive 
     });
     const thread = await ConversationModel.create({ participants: { team, athlete } });
     const another = await ConversationModel.create({ participants: { team, athlete: oid() } });
-    const reply = { operationId: 'teamReply', conversationId: String(thread._id), body: 'Thanks for getting in touch' };
+    const reply = {
+      agentConfirmed: true,
+      operationId: 'teamReply',
+      conversationId: String(thread._id),
+      body: 'Thanks for getting in touch',
+    };
+    expect((await call('athlete.reply', { ...reply, agentConfirmed: false })).isError).toBe(true);
     expect((await call('athlete.inbox', { conversationId: String(another._id) })).isError).toBe(true);
     expect((await call('athlete.reply', { ...reply, conversationId: String(another._id) })).isError).toBe(true);
     await AthleteModel.collection.updateOne({ _id: athlete }, {
@@ -494,12 +527,32 @@ test('athlete writes are bound to the profile, enforce quota and cannot survive 
     expect((await call('athlete.teams', { recruiting: true })).structuredContent).toMatchObject({
       result: [{ name: 'Club' }],
     });
+    expect((await call('athlete.interest', outreach)).isError).toBe(true);
     for (let i = 0; i < 2; i++)
-      expect((await call('athlete.interest', outreach)).structuredContent).toMatchObject({
+      expect((await call('athlete.interest', { ...outreach, agentConfirmed: true })).structuredContent).toMatchObject({
         result: { status: 'applied' },
       });
     expect((await call('athlete.quota', {})).structuredContent).toMatchObject({ result: { remaining: 3 } });
-    await call('athlete.publish', { operationId: 'reviewMe1', body: 'Private until approved' });
+    const publish = { operationId: 'publicPost', body: 'Approved in chat' };
+    expect((await call('athlete.publish', publish)).isError).toBe(true);
+    expect((await call('athlete.publish', { ...publish, agentConfirmed: true })).structuredContent).toMatchObject({
+      result: { status: 'applied' },
+    });
+    expect((await player({ action: 'state' })).requests).toHaveLength(0);
+    // A legacy portal proposal must never be executed by an agent or survive a feature lapse.
+    await Action.create({
+      grantId: g.grantId,
+      ownerId: owner,
+      role: 'athlete',
+      agent: 'Player bot',
+      version: (await loadActor(g.grantId, 'writer')).version,
+      operationId: 'reviewMe1',
+      tool: 'athlete.publish',
+      status: 'pending',
+      expiresAt: new Date(Date.now() + 60000),
+      input: { operationId: 'reviewMe1', body: 'Private until approved' },
+    });
+
     const [pending] = (await player({ action: 'state' })).requests;
     const decision = { action: 'decide', requestId: String(pending._id), revision: pending.__v, approve: true };
     await expect(manage(decision)).rejects.toThrow();
@@ -574,9 +627,12 @@ test('separate admin scopes, platform identity, scouting roles and revocation', 
     const tickets = await client.callTool({ name: 'admin.tickets', arguments: {} });
     expect(tickets.structuredContent).toMatchObject({ result: [{ status: 'open' }] });
     expect(JSON.stringify(tickets)).not.toMatch(/Private thread|requester@/);
+    expect(
+      (await client.callTool({ name: 'admin.publish', arguments: { operationId: 'myPost001', body: 'News' } })).isError
+    ).toBe(true);
     const post = await client.callTool({
       name: 'admin.publish',
-      arguments: { operationId: 'myPost001', body: 'News' },
+      arguments: { operationId: 'myPost001', body: 'News', agentConfirmed: true },
     });
     expect(post.structuredContent).toMatchObject({ result: { status: 'applied' } });
     expect(await PostModel.findOne({ body: 'News' }).lean()).toMatchObject({
@@ -599,8 +655,15 @@ test('separate admin scopes, platform identity, scouting roles and revocation', 
     expect(report.structuredContent).toMatchObject({ result: { status: 'applied' } });
     const reportId = (report.structuredContent as any).result.id;
     expect(
-      (await client.callTool({ name: 'scout.submit', arguments: { operationId: 'submitReport', reportId } }))
-        .structuredContent
+      (await client.callTool({ name: 'scout.submit', arguments: { operationId: 'submitReport', reportId } })).isError
+    ).toBe(true);
+    expect(
+      (
+        await client.callTool({
+          name: 'scout.submit',
+          arguments: { operationId: 'submitReport', reportId, agentConfirmed: true },
+        })
+      ).structuredContent
     ).toMatchObject({ result: { status: 'applied' } });
     expect(await ScoutReport.findById(reportId).lean()).toMatchObject({
       status: 'pending',
@@ -801,4 +864,40 @@ test('replaying a rotated refresh token invalidates the whole family', async () 
   await tokens.verifyAccessToken(next.access_token);
   await expect(exchange(refresh)).rejects.toThrow();
   await expect(tokens.verifyAccessToken(next.access_token)).rejects.toThrow();
+});
+
+test('existing connections inherit chat policy and keep their original annual deadline', async () => {
+  const clientId = 'existing-agent';
+  await manage({ action: 'register', clientId, name: 'Existing app', redirectUris: [callback] });
+  const connectBody = { action: 'connect', clientId, name: 'Existing account' };
+  await expect(player({ ...connectBody, modes: { 'athlete.subscription.cancel': 'allow' } })).rejects.toThrow();
+  const { grantId } = await player({ ...connectBody, modes: { 'athlete.profile.update': 'ask' } });
+  const original = await McpGrant.findById(grantId).lean();
+  const anniversary = new Date(original!.createdAt);
+  anniversary.setUTCFullYear(anniversary.getUTCFullYear() + 1);
+  if (anniversary.getUTCMonth() !== original!.createdAt.getUTCMonth()) anniversary.setUTCDate(0);
+  await McpGrant.updateOne(
+    { _id: grantId },
+    {
+      $unset: { expiresAt: 1 },
+      $set: { modes: { 'athlete.profile.update': 'review', 'athlete.publish': 'allow', 'athlete.quota': 'allow' } },
+    }
+  );
+  const expected = { 'athlete.profile.update': 'ask', 'athlete.publish': 'ask', 'athlete.quota': 'allow' };
+  const actor = await loadActor(grantId, clientId);
+  expect(actor.modes).toEqual(expected);
+  expect(actor.expiresAt).toEqual(anniversary);
+  const state = await player({ action: 'state' });
+  expect(state.grants.find((g: any) => String(g._id) === grantId)).toMatchObject({ modes: expected, expired: false });
+  expect(state.alwaysAsk.sort()).toEqual(['athlete.interest', 'athlete.publish', 'athlete.reply']);
+  const manageGrant = (change: string) => player({ action: 'manage', grantId, change });
+  await expect(manageGrant('reauthorize')).rejects.toThrow();
+  await McpGrant.updateOne({ _id: grantId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+  await expect(loadActor(grantId, clientId)).rejects.toThrow('expired');
+  await expect(manageGrant('reactivate')).rejects.toThrow();
+  await manageGrant('reauthorize');
+  const renewed = await loadActor(grantId, clientId);
+  expect(renewed.expiresAt.getTime()).toBeGreaterThan(Date.now() + 364 * 86400000);
+  expect(renewed.modes).toEqual(expected);
+  await manageGrant('revoke');
 });

@@ -194,7 +194,8 @@ export class McpOAuthHandler {
     const options = {
       model: model as unknown as OAuth2Server.AuthorizationCodeModel,
       accessTokenLifetime: 900,
-      refreshTokenLifetime: 604800,
+      // The model caps each rotation at the original grant anniversary, including leap years.
+      refreshTokenLifetime: 366 * 86400,
       authorizationCodeLifetime: 300,
       allowEmptyState: false,
       alwaysIssueNewRefreshToken: true,

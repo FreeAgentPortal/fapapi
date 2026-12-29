@@ -99,7 +99,7 @@ export class McpOAuthModel {
           family: user.family,
           redirectUri: code.redirectUri,
           codeChallenge: code.codeChallenge,
-          expiresAt: code.expiresAt,
+          expiresAt: code.expiresAt < actor.expiresAt ? code.expiresAt : actor.expiresAt,
         },
       ],
       { session: this.session }
@@ -172,6 +172,8 @@ export class McpOAuthModel {
     const actor = await touchActor(await loadActor(user.grantId, client.id, user.ceiling, this.session), this.session);
     if (!token.scope?.every((scope: Capability) => actor.capabilities.includes(scope)))
       throw new OAuth2Server.InvalidScopeError('Requested scopes are no longer granted.');
+    if (token.accessTokenExpiresAt > actor.expiresAt) token.accessTokenExpiresAt = actor.expiresAt;
+    if (token.refreshToken) token.refreshTokenExpiresAt = actor.expiresAt;
     const identity = {
       clientId: client.id,
       grantId: actor.grantId,

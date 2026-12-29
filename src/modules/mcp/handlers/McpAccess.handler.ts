@@ -10,6 +10,7 @@ import { McpGrant, Delegation } from '../model/McpGrant';
 import { McpClient } from '../model/McpClient';
 import { Actor, Capability } from '../types/McpTypes';
 import { McpError } from '../util/McpError';
+import { grantExpiry } from '../util/grantExpiry';
 import { checkPilotUser, pilotTools } from '../util/pilot';
 import { isAthletePreviewUser } from '../util/athletePreview';
 import { adminKeys, athleteKeys, permittedModes, registry, requireAccess } from '../service/permissions';
@@ -99,6 +100,9 @@ export async function loadActor(
   const client = await McpClient.findOne({ clientId, isActive: true }).session(s).lean();
   if (!grant || !client || grant.kind !== client.kind || !ceiling.includes('agent'))
     throw new McpError('invalid_token', 'Inactive connection.', 401);
+  const expiresAt = grantExpiry(grant.expiresAt, grant.createdAt);
+  if (expiresAt <= new Date())
+    throw new McpError('invalid_token', 'Agent access expired. Reauthorize the connection in AI Agents.', 401);
   const ownerId = String(grant.ownerId);
   requireAccess(
     await User.exists({ _id: ownerId, isActive: true, isEmailVerified: true, pendingRemoval: { $ne: true } }).session(s)
@@ -113,6 +117,7 @@ export async function loadActor(
     capabilities: ['agent'],
     ceiling,
     version: grant.version,
+    expiresAt,
     modes: {},
     permissions: [],
   };

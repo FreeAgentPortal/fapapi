@@ -4,12 +4,11 @@ import { Action, McpGrant } from '../model/McpGrant';
 import { McpCredential } from '../model/McpCredential';
 import { audit } from './McpAudit.handler';
 import { loadActor, touchActor } from './McpAccess.handler';
-import { requireAccess } from '../service/permissions';
+import { askOnReplacement, requireAccess } from '../service/permissions';
 import { prepare } from '../service/writes';
 import { transaction } from '../util/mcpTransaction';
 import { digest, stable } from '../util/mcpCredentials';
 import { McpError } from '../util/McpError';
-import Notification from '../../notification/model/Notification';
 
 export function result(row: any) {
   const origin = row.role === 'athlete' ? process.env.FAP_MCP_PLAYER_ORIGIN : process.env.FAP_MCP_ADMIN_ORIGIN;
@@ -17,6 +16,15 @@ export function result(row: any) {
     requestId: String(row._id),
     status: row.status,
     ...row.outcome,
+    ...(row.status === 'confirmation_required'
+      ? {
+          confirmedRevision: String(row._id) + ':' + row.__v,
+          expiresAt: row.expiresAt,
+          fields: Object.keys(row.input.changes),
+          instructions:
+            'No changes applied. Show the target and proposed edits to your human. Ask in chat. Only if approved, repeat the exact operation including operationId with this confirmedRevision.',
+        }
+      : {}),
     ...(row.status === 'pending'
       ? {
           reviewUrl: origin + '/account_details/ai-agents?request=' + row._id,
@@ -28,10 +36,10 @@ export function result(row: any) {
 export function roleFor(tool: string) {
   return tool.split('.')[0] as Actor['role'];
 }
-async function apply(actor: Actor, row: any, session: ClientSession, review = false) {
+async function apply(actor: Actor, row: any, session: ClientSession, confirmation?: 'portal' | 'agent') {
   const { tool, input } = row;
   requireAccess(actor.modes[tool] && row.version === actor.version);
-  const plan = await prepare(actor, tool, input, session, review ? row.before : undefined);
+  const plan = await prepare(actor, tool, input, session, confirmation ? row.before : undefined);
   const log = {
     role: roleFor(tool),
     operationId: row.operationId,
@@ -39,33 +47,21 @@ async function apply(actor: Actor, row: any, session: ClientSession, review = fa
     fields: plan.fields,
     source: input.source?.split(/[?#]/)[0],
     code: tool,
-    reviewer: review ? actor.ownerId : undefined,
+    reviewer: confirmation === 'portal' ? actor.ownerId : undefined,
+    agentConfirmed: confirmation === 'agent' || undefined,
   };
   if (!plan.fields.length) row.status = 'satisfied';
-  else if (plan.conflict || (!review && (actor.modes[tool] === 'review' || plan.forceReview))) {
+  else if (plan.conflict || (!confirmation && (actor.modes[tool] === 'ask' || plan.forceReview))) {
+    // The agent can continue an admin preview in chat. Legacy portal decisions remain human-only.
     row.before = plan.baseline;
-    row.status = 'pending';
+    row.status = confirmation === 'portal' ? 'pending' : 'confirmation_required';
     row.increment();
-    if (!review)
-      await Notification.create(
-        [
-          {
-            userTo: actor.ownerId,
-            message: 'AI agent approval requested',
-            description: actor.name + ' · ' + tool,
-            entityId: row._id,
-            notificationType: 'mcp.approval',
-            dedupeKey: 'mcp:' + row._id,
-          },
-        ],
-        { session }
-      );
   } else {
     row.outcome = await plan.apply();
     row.status = 'applied';
   }
-  if (row.status !== 'pending') {
-    if (review) row.reviewer = actor.ownerId;
+  if (row.status !== 'pending' && row.status !== 'confirmation_required') {
+    if (confirmation === 'portal') row.reviewer = actor.ownerId;
     row.input = undefined;
     row.before = undefined;
   }
@@ -73,7 +69,7 @@ async function apply(actor: Actor, row: any, session: ClientSession, review = fa
   await audit(actor, plan.conflict ? 'conflict' : row.status, log, session);
   return { ...result(row), conflict: plan.conflict };
 }
-export function propose(a: Actor, tool: string, input: any, tokenHash: string) {
+export function propose(a: Actor, tool: string, raw: any, tokenHash: string) {
   return transaction(async (session) => {
     const actor = await touchActor(a, session);
     requireAccess(actor.modes[tool]);
@@ -83,17 +79,28 @@ export function propose(a: Actor, tool: string, input: any, tokenHash: string) {
       { session }
     );
     requireAccess(valid.matchedCount);
+    // Agent confirmation is a declaration, never an independently verified reviewer identity.
+    const { agentConfirmed, confirmedRevision, ...input } = raw;
+    const edit = askOnReplacement.has(tool);
+    const ask = actor.modes[tool] === 'ask' && !edit;
+    if (ask) requireAccess(agentConfirmed === true, 'Ask your human before performing this action.');
     const identity = { grantId: a.grantId, operationId: input.operationId };
     const fingerprint = digest(stable({ tool, input }));
     const previous = await Action.findOne(identity).session(session);
     if (previous) {
       if (previous.fingerprint !== fingerprint || previous.version !== a.version)
         throw new McpError('conflict', 'Operation ID already used.', 409);
-      if (previous.status === 'pending' && previous.expiresAt <= new Date()) {
+      if (['pending', 'confirmation_required'].includes(previous.status) && previous.expiresAt <= new Date()) {
         previous.status = 'expired';
         previous.input = undefined;
         previous.before = undefined;
         await previous.save({ session });
+      }
+      if (previous.status === 'confirmation_required' && confirmedRevision !== undefined) {
+        requireAccess(edit);
+        if (confirmedRevision !== String(previous._id) + ':' + previous.__v)
+          throw new McpError('conflict', 'Ask about the latest revision before continuing.', 409);
+        return apply(actor, previous, session, 'agent');
       }
       await audit(
         actor,
@@ -103,6 +110,8 @@ export function propose(a: Actor, tool: string, input: any, tokenHash: string) {
       );
       return result(previous);
     }
+    if (confirmedRevision !== undefined)
+      throw new McpError('conflict', 'Use the original operation ID and unchanged edits.', 409);
     const row = new Action({
       ...identity,
       ownerId: a.ownerId,
@@ -112,9 +121,9 @@ export function propose(a: Actor, tool: string, input: any, tokenHash: string) {
       input,
       version: a.version,
       fingerprint,
-      expiresAt: new Date(Date.now() + 86400000),
+      expiresAt: new Date(Math.min(Date.now() + 86400000, actor.expiresAt.getTime())),
     });
-    return apply(actor, row, session);
+    return apply(actor, row, session, ask ? 'agent' : undefined);
   });
 }
 
@@ -141,6 +150,6 @@ export function decide(ownerId: string, role: string, requestId: string, revisio
       return result(row);
     }
     const actor = await touchActor(await loadActor(String(row.grantId), grant.clientId, undefined, session), session);
-    return apply(actor, row, session, true);
+    return apply(actor, row, session, 'portal');
   });
 }

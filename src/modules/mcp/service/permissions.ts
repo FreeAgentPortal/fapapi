@@ -34,12 +34,25 @@ export const registry: Record<string, [string, string?, boolean?]> = {
 };
 export const athleteKeys = Object.keys(registry).filter((k) => k.startsWith('athlete.'));
 export const adminKeys = Object.keys(registry).filter((k) => !athleteKeys.includes(k));
+// These actions may be blocked, but no grant can make them automatic.
+export const alwaysAsk = new Set([
+  'athlete.publish',
+  'admin.publish',
+  'athlete.interest',
+  'athlete.reply',
+  'scout.submit',
+]);
+export const askOnReplacement = new Set(['admin.teamEdit', 'admin.athleteEdit']);
+
+// "review" is the original stored value for "Ask me first". Normalize existing grants on every read.
 export function permittedModes(input: Modes, allowed: string[]): Modes {
-  return Object.fromEntries(
-    Object.entries(input).filter(
-      ([key, mode]) => allowed.includes(key) && (mode === 'allow' || (mode === 'review' && registry[key]?.[2]))
-    )
-  );
+  const modes: Modes = {};
+  for (const [key, mode] of Object.entries(input)) {
+    if (!allowed.includes(key) || !Object.prototype.hasOwnProperty.call(registry, key)) continue;
+    if (mode === 'allow') modes[key] = alwaysAsk.has(key) ? 'ask' : 'allow';
+    else if ((mode === 'ask' || mode === 'review') && registry[key][2]) modes[key] = 'ask';
+  }
+  return modes;
 }
 export function requireAccess(ok: unknown, reason = 'Access denied.'): asserts ok {
   if (!ok) throw new McpError('forbidden', reason, 403);

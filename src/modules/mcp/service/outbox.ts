@@ -9,7 +9,7 @@ import { AthleteTeamInterestModel } from '../../interests/models/AthleteTeamInte
 // Publish only notifications for committed mutations. A worker lease allows recovery after restart.
 export async function flushDeliveries() {
   await Action.updateMany(
-    { status: 'pending', expiresAt: { $lte: new Date() } },
+    { status: { $in: ['pending', 'confirmation_required'] }, expiresAt: { $lte: new Date() } },
     { $set: { status: 'expired' }, $unset: { input: 1, before: 1 } }
   );
   for (let n = 0; n < 20; n++) {
