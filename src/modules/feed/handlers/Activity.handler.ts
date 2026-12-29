@@ -1,4 +1,6 @@
 import { CRUDHandler, PaginationOptions } from '../../../utils/baseCRUD';
+import { isObjectIdOrHexString, Types } from 'mongoose';
+import { visibleActivityStages } from '../util/postVisibility';
 import { ActivityModel, IActivity } from '../model/Activity.model';
 import { ActivityEnrichmentHandler } from './ActivityEnrichment.handler';
 import { ActivityInflationHandler } from './ActivityInflation.handler';
@@ -25,6 +27,7 @@ export class ActivityHandler extends CRUDHandler<IActivity> {
       {
         $sort: options.sort,
       },
+      ...visibleActivityStages(true),
       {
         $facet: {
           metadata: [{ $count: 'totalCount' }, { $addFields: { page: options.page, limit: options.limit } }],
@@ -48,7 +51,10 @@ export class ActivityHandler extends CRUDHandler<IActivity> {
   }
 
   async fetch(id: string, currentUserId?: string): Promise<any | null> {
-    const activity = await this.Schema.findById(id).populate('').lean();
+    if (!isObjectIdOrHexString(id)) return null;
+    const [activity] = await this.Schema.aggregate([
+      { $match: { _id: new Types.ObjectId(id) } }, ...visibleActivityStages(false),
+    ]);
 
     if (!activity) {
       return null;

@@ -9,7 +9,7 @@ export function isHomeActivityEligible(activity: any): boolean {
   const object = activity.objectDetails;
   return activity.visibility === 'public' && !!object
     && (!object.visibility || object.visibility === 'public')
-    && !object.isDeleted && object.moderation?.status !== 'removed';
+    && !object.isDeleted && !['removed', 'limited'].includes(object.moderation?.status);
 }
 
 export class HomeFeedCandidates {
@@ -42,7 +42,7 @@ export class HomeFeedCandidates {
       { $lookup: { from: PostModel.collection.name, localField: 'sourceId', foreignField: '_id', as: 'source' } },
       { $unwind: '$source' },
       { $match: { 'source.profile.type': { $regex: '^team(profile)?$', $options: 'i' }, 'source.visibility': 'public',
-        'source.isDeleted': { $ne: true }, 'source.moderation.status': { $ne: 'removed' } } },
+        'source.isDeleted': { $ne: true }, 'source.moderation.status': { $nin: ['removed', 'limited'] } } },
       { $sort: { 'source.createdAt': -1, _id: -1 } },
       { $group: { _id: '$source._id', activity: { $first: '$$ROOT' } } },
       { $replaceRoot: { newRoot: '$activity' } },

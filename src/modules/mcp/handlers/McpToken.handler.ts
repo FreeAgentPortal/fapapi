@@ -4,6 +4,7 @@ import { McpConfig } from '../types/McpTypes';
 import { digest } from '../util/mcpCredentials';
 import { McpError } from '../util/McpError';
 import { loadActor } from './McpAccess.handler';
+import { isPublish } from '../util/postMedia';
 
 /** Verify only opaque credentials issued by this MCP authorization server. */
 export class McpTokenHandler {
@@ -29,7 +30,7 @@ export class McpTokenHandler {
       scopes: actor.capabilities,
       expiresAt: Math.floor(saved.expiresAt.getTime() / 1000),
       resource: new URL(this.config.resource),
-      extra: { grantId: actor.grantId, ownerId: actor.ownerId, ceiling: saved.scopes },
+      extra: { grantId: actor.grantId, ownerId: actor.ownerId, ceiling: saved.scopes, canPublish: Object.keys(actor.modes).some(isPublish) },
     };
   }
 }

@@ -9,6 +9,8 @@ import { prepare } from '../service/writes';
 import { transaction } from '../util/mcpTransaction';
 import { digest, stable } from '../util/mcpCredentials';
 import { McpError } from '../util/McpError';
+import { isPublish } from '../util/postMedia';
+import { stageAttachments } from '../service/postAttachments';
 
 export function result(row: any) {
   const origin = row.role === 'athlete' ? process.env.FAP_MCP_PLAYER_ORIGIN : process.env.FAP_MCP_ADMIN_ORIGIN;
@@ -69,8 +71,24 @@ async function apply(actor: Actor, row: any, session: ClientSession, confirmatio
   await audit(actor, plan.conflict ? 'conflict' : row.status, log, session);
   return { ...result(row), conflict: plan.conflict };
 }
-export function propose(a: Actor, tool: string, raw: any, tokenHash: string) {
-  return transaction(async (session) => {
+export async function propose(a: Actor, tool: string, raw: any, tokenHash: string) {
+  const { agentConfirmed, confirmedRevision, ...input } = raw;
+  const identity = { grantId: a.grantId, operationId: input.operationId };
+  const attached = isPublish(tool) && !!(input.photos || input.media);
+  // Temporary download URLs may change when a host retries the same file.
+  const fingerprintInput = attached && input.photos
+    ? { ...input, photos: input.photos.map((photo: { file_id: string }) => photo.file_id) }
+    : input;
+  const fingerprint = digest(stable({ tool, input: fingerprintInput }));
+  let staged: Awaited<ReturnType<typeof stageAttachments>> | undefined;
+  if (attached) {
+    requireAccess(a.modes[tool] && agentConfirmed === true, 'Ask your human to approve the caption and attachments.');
+    if (!(await Action.exists(identity))) staged = await stageAttachments(a.ownerId, input);
+  }
+  // Provider uploads happen once, outside MongoDB's retryable transaction.
+  let newActionId: string | undefined;
+  const commit = () => transaction(async (session) => {
+    newActionId = undefined;
     const actor = await touchActor(a, session);
     requireAccess(actor.modes[tool]);
     const valid = await McpCredential.updateOne(
@@ -80,12 +98,9 @@ export function propose(a: Actor, tool: string, raw: any, tokenHash: string) {
     );
     requireAccess(valid.matchedCount);
     // Agent confirmation is a declaration, never an independently verified reviewer identity.
-    const { agentConfirmed, confirmedRevision, ...input } = raw;
     const edit = askOnReplacement.has(tool);
     const ask = actor.modes[tool] === 'ask' && !edit;
     if (ask) requireAccess(agentConfirmed === true, 'Ask your human before performing this action.');
-    const identity = { grantId: a.grantId, operationId: input.operationId };
-    const fingerprint = digest(stable({ tool, input }));
     const previous = await Action.findOne(identity).session(session);
     if (previous) {
       if (previous.fingerprint !== fingerprint || previous.version !== a.version)
@@ -112,19 +127,32 @@ export function propose(a: Actor, tool: string, raw: any, tokenHash: string) {
     }
     if (confirmedRevision !== undefined)
       throw new McpError('conflict', 'Use the original operation ID and unchanged edits.', 409);
+    if (attached) requireAccess(staged);
     const row = new Action({
       ...identity,
       ownerId: a.ownerId,
       role: a.role,
       agent: a.name,
       tool,
-      input,
+      input: staged ? { operationId: input.operationId, ...(input.body && { body: input.body }), media: staged.media } : input,
       version: a.version,
       fingerprint,
       expiresAt: new Date(Math.min(Date.now() + 86400000, actor.expiresAt.getTime())),
     });
+    newActionId = String(row._id);
     return apply(actor, row, session, ask ? 'agent' : undefined);
   });
+  let committed = false;
+  try {
+    const outcome = await commit();
+    committed = true;
+    return outcome;
+  } finally {
+    // Discard a concurrent retry's unused uploads. If the commit response was lost,
+    // confirm the action did not land before deleting anything.
+    if (staged && (!newActionId || (!committed && !(await Action.exists({ _id: newActionId })))))
+      await staged.discard();
+  }
 }
 
 export function decide(ownerId: string, role: string, requestId: string, revision: number, approve: boolean) {

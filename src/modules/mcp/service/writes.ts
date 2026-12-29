@@ -19,6 +19,7 @@ import { reportInput } from '../../scout/utils/reportInput';
 import { Delivery } from '../model/McpGrant';
 import { stable } from '../util/mcpCredentials';
 import { McpError } from '../util/McpError';
+import { isPublish, mediaLimit, postAttachments } from '../util/postMedia';
 
 const text = (n: number) =>
   z
@@ -59,7 +60,9 @@ const team = z
     phone: text(40),
   })
   .partial();
-const post = z.strictObject({ ...action, body: text(5000) });
+const post = z.strictObject({ ...action, body: text(5000).optional(), ...postAttachments })
+  .refine((p) => !!(p.body || p.media?.length || p.photos?.length), 'Include a caption or at least one attachment.')
+  .refine((p) => (p.media?.length ?? 0) + (p.photos?.length ?? 0) <= mediaLimit, 'Attach up to 10 items.');
 const sectionFields = { experience: 'experiences', education: 'education', award: 'awards', media: 'media' } as const;
 export const writes: Record<string, z.ZodObject<any>> = {
   'athlete.profile.update': z.strictObject({ ...action, changes: profile }),
@@ -225,12 +228,13 @@ export async function prepare(actor: Actor, key: string, x: any, session: Client
           );
           return record('conversation.message', message._id);
         }
-        if (key === 'athlete.publish' || key === 'admin.publish') {
+        if (isPublish(key)) {
           const created = new PostModel({
             userId: actor.ownerId,
             profile: { type: actor.role, id: actor.profileId },
             authorId: 'user:' + actor.ownerId + ';profile:' + actor.profileId,
             body: x.body,
+            media: x.media,
             visibility: 'public',
           });
           await created.save({ session });

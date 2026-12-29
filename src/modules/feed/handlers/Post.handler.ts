@@ -3,6 +3,7 @@ import { CRUDHandler, PaginationOptions } from '../../../utils/baseCRUD';
 import { processPostData } from '../util/extractPostMetadata';
 import { ActivityInflationHandler } from './ActivityInflation.handler';
 import { fetchPostLinkPreview } from '../util/fetchPostLinkPreview';
+import { visiblePost } from '../util/postVisibility';
 
 export class PostHandler extends CRUDHandler<Post> {
   private inflationHandler = new ActivityInflationHandler();
@@ -12,14 +13,18 @@ export class PostHandler extends CRUDHandler<Post> {
   }
 
   async fetch(id: string): Promise<any | null> {
-    const post = await super.fetch(id);
+    const post = await super.fetchScoped(id, visiblePost(false));
     if (post) await this.inflationHandler.inflateObjectProfiles([post]);
     return post;
   }
 
   async fetchAll(options: PaginationOptions): Promise<{ entries: Post[]; metadata: any[] }[]> {
-    const results = await super.fetchAll(options);
-    for (const result of results) await this.inflationHandler.inflateObjectProfiles(result.entries);
+    const results = await super.fetchAll({ ...options, filters: [...options.filters, visiblePost(true)] });
+    for (const result of results) {
+      // Aggregation bypasses the schema's select:false projection.
+      for (const post of result.entries) delete post.activityIds;
+      await this.inflationHandler.inflateObjectProfiles(result.entries);
+    }
     return results;
   }
 

@@ -1,4 +1,6 @@
 import { Request, Response } from 'express';
+import { ErrorUtil } from '../../../middleware/ErrorUtil';
+import { postCollection } from '../util/postVisibility';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 import { AdvFilters } from '../../../utils/advFilter/AdvFilters';
 import { CRUDService } from '../../../utils/baseCRUD';
@@ -8,7 +10,22 @@ import logger from '../../../utils/logger';
 
 export class ActivityService extends CRUDService {
   protected resourceScope(req: AuthenticatedRequest) {
-    return req.imposter && req.method === 'DELETE' ? { actorId: 'team:' + req.imposter.teamId } : undefined;
+    if (req.method === 'PUT') return { 'object.collection': { $not: postCollection } };
+  }
+
+  // Post activities are produced only by the server. Raw activity endpoints
+  // must not repoint, create or detach their references.
+  protected async beforeCreate(data: any) {
+    if (data._id !== undefined || typeof data.object?.collection !== 'string' || postCollection.test(data.object.collection.trim())
+      || Object.keys(data).some(key => key.startsWith('object.')) || data.idempotencyKey?.startsWith?.('post.created:')) {
+      throw new ErrorUtil('Use the post endpoint to publish posts.', 400);
+    }
+  }
+
+  protected async beforeUpdate(_id: string, data: any) {
+    if (Object.keys(data).some(key => !['summary', 'thumbUrl', 'sport', 'tags', 'visibility'].includes(key))) {
+      throw new ErrorUtil('Activity references cannot be edited.', 400);
+    }
   }
 
   constructor() {
@@ -77,6 +94,7 @@ export class ActivityService extends CRUDService {
 
       const activity = await this.handler.fetch(id, userId);
 
+      if (!activity) return res.status(404).json({ success: false, message: 'Activity unavailable.' });
       return res.status(200).json({
         success: true,
         payload: activity,

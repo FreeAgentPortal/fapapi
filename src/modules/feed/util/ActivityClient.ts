@@ -1,6 +1,9 @@
 // services/ActivityClient.ts
 
+import mongoose from 'mongoose';
 import { ActivityModel, ActivityRef } from '../model/Activity.model';
+import { PostModel } from '../model/Post.model';
+import { postCollection } from './postVisibility';
 
 export interface PublishActivityInput {
   verb: string; // e.g., "created", "joined", "liked"
@@ -39,6 +42,22 @@ export class ActivityClient {
       idempotencyKey: input.idempotencyKey,
       updatedAt: input.updatedAt ?? new Date(),
     };
+
+    if (input.idempotencyKey && postCollection.test(input.object.collection)) {
+      // Keep the publication and its reverse reference atomic, including when
+      // an edit or a delayed publisher races a permanent deletion.
+      return mongoose.connection.transaction(async session => {
+        const activity = await ActivityModel.findOneAndUpdate(
+          { idempotencyKey: input.idempotencyKey, 'object.id': input.object.id, 'object.collection': postCollection },
+          { $setOnInsert: doc }, { upsert: true, new: true, session }
+        );
+        const linked = await PostModel.updateOne(
+          { _id: input.object.id }, { $addToSet: { activityIds: activity._id } }, { session, timestamps: false }
+        );
+        if (!linked.matchedCount) throw new Error('Post no longer exists.');
+        return String(activity._id);
+      });
+    }
 
     if (input.idempotencyKey) {
       // Idempotent path

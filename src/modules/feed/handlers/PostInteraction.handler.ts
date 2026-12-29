@@ -2,13 +2,27 @@
 import mongoose from 'mongoose';
 import { PostModel } from '../model/Post.model';
 import { PostReactionModel, PostViewModel, PostShareModel } from '../model/PostInteraction.model';
+import { ErrorUtil } from '../../../middleware/ErrorUtil';
+import { visiblePost } from '../util/postVisibility';
 
 export class PostInteractionHandler {
+  // Write to the canonical post in the interaction transaction so a racing
+  // takedown conflicts instead of leaving a new orphan interaction.
+  private async increment(postId: string, field: string, session: mongoose.ClientSession, sourceId?: string) {
+    const change = { $inc: { ['counts.' + field]: 1 } };
+    if (!sourceId) return PostModel.findByIdAndUpdate(postId, change, { session });
+    const result = await PostModel.updateOne(
+      { _id: sourceId, ...visiblePost(false) },
+      { ...change, $addToSet: { activityIds: postId } }, { session, timestamps: false }
+    );
+    if (!result.matchedCount) throw new ErrorUtil('Post unavailable.', 404);
+  }
+
   /**
    * Add or update a reaction to a post
    * Returns true if it's a new reaction, false if updated existing
    */
-  async addReaction(postId: string, userId: string, reactionType: 'like' | 'love' | 'fire' | 'clap' | 'trophy' = 'like'): Promise<{ isNew: boolean; reaction: any }> {
+  async addReaction(postId: string, userId: string, reactionType: 'like' | 'love' | 'fire' | 'clap' | 'trophy' = 'like', sourceId?: string): Promise<{ isNew: boolean; reaction: any }> {
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -24,7 +38,7 @@ export class PostInteractionHandler {
 
       // If it's a new reaction, increment the counter
       if (isNew) {
-        await PostModel.findByIdAndUpdate(postId, { $inc: { 'counts.reactions': 1 } }, { session });
+        await this.increment(postId, 'reactions', session, sourceId);
       }
 
       await session.commitTransaction();
@@ -40,7 +54,7 @@ export class PostInteractionHandler {
   /**
    * Remove a reaction from a post
    */
-  async removeReaction(postId: string, userId: string): Promise<boolean> {
+  async removeReaction(postId: string, userId: string, sourceId?: string): Promise<boolean> {
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -48,7 +62,7 @@ export class PostInteractionHandler {
       const reaction = await PostReactionModel.findOneAndDelete({ postId: new mongoose.Types.ObjectId(postId), userId: new mongoose.Types.ObjectId(userId) }, { session });
 
       if (reaction) {
-        await PostModel.findByIdAndUpdate(postId, { $inc: { 'counts.reactions': -1 } }, { session });
+        await PostModel.updateOne({ _id: sourceId ?? postId, 'counts.reactions': { $gt: 0 } }, { $inc: { 'counts.reactions': -1 } }, { session, timestamps: false });
       }
 
       await session.commitTransaction();
@@ -76,7 +90,7 @@ export class PostInteractionHandler {
   /**
    * Record a view (idempotent - only counts unique views)
    */
-  async recordView(postId: string, userId: string, viewDurationMs: number = 0): Promise<boolean> {
+  async recordView(postId: string, userId: string, viewDurationMs: number = 0, sourceId?: string): Promise<boolean> {
     await PostViewModel.init();
     const session = await mongoose.startSession();
 
@@ -89,7 +103,7 @@ export class PostInteractionHandler {
         );
         const isNew = result.upsertedCount === 1;
         if (isNew) {
-          await PostModel.findByIdAndUpdate(postId, { $inc: { 'counts.views': 1 } }, { session });
+          await this.increment(postId, 'views', session, sourceId);
         }
         return isNew;
       }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
@@ -105,7 +119,7 @@ export class PostInteractionHandler {
   /**
    * Record a share
    */
-  async recordShare(postId: string, userId: string, shareType: 'repost' | 'link' | 'external' = 'link', repostId?: string): Promise<any> {
+  async recordShare(postId: string, userId: string, shareType: 'repost' | 'link' | 'external' = 'link', repostId?: string, sourceId?: string): Promise<any> {
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -122,7 +136,7 @@ export class PostInteractionHandler {
         { session }
       );
 
-      await PostModel.findByIdAndUpdate(postId, { $inc: { 'counts.shares': 1 } }, { session });
+      await this.increment(postId, 'shares', session, sourceId);
 
       await session.commitTransaction();
       return share[0];

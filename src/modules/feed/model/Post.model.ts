@@ -48,11 +48,12 @@ export interface Post extends mongoose.Document {
   isEdited: boolean; // toggled when edit history exists
   editHistory?: { editedAt: Date; note?: string }[]; // lightweight audit
 
+  activityIds?: mongoose.Types.ObjectId[];
   // Soft delete & moderation
   isDeleted: boolean;
   deletedAt?: Date;
   moderation?: {
-    status: 'clean' | 'flagged' | 'removed';
+    status: 'clean' | 'flagged' | 'limited' | 'removed';
     reason?: string; // short label/code
     updatedAt?: Date;
   };
@@ -138,13 +139,15 @@ const PostSchema = new Schema(
     isEdited: { type: Boolean, default: false },
     editHistory: { type: [EditHistorySchema], default: undefined },
 
+    // Keep the interaction keys even after the one-year activity TTL.
+    activityIds: { type: [Schema.Types.ObjectId], select: false, default: undefined },
     isDeleted: { type: Boolean, default: false, index: true },
     deletedAt: { type: Date },
 
     moderation: {
       status: {
         type: String,
-        enum: ['clean', 'flagged', 'removed'],
+        enum: ['clean', 'flagged', 'limited', 'removed'],
         default: 'clean',
         index: true,
       },

@@ -1,4 +1,8 @@
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
+import sharp from 'sharp';
+import { CloudinaryHandler } from '../../upload/handlers/CloudinaryHandler';
+import * as photoReader from '../util/postPhoto';
+import { mapPostCreated } from '../../feed/util/mapPostCreated';
 import express from 'express';
 import { Server } from 'http';
 import mongoose, { Types } from 'mongoose';
@@ -96,6 +100,7 @@ beforeAll(async () => {
   await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   await User.collection.insertOne({
     _id: owner,
+    accessKey: 'test-' + String(owner).slice(-6),
     profileRefs: { admin, athlete },
     email,
     password: await bcrypt.hash(password, 4),
@@ -539,6 +544,86 @@ test('athlete writes are bound to the profile, enforce quota and cannot survive 
     expect((await call('athlete.publish', { ...publish, agentConfirmed: true })).structuredContent).toMatchObject({
       result: { status: 'applied' },
     });
+    const publishTool = tools.find((t) => t.name === 'athlete.publish');
+    expect(publishTool?._meta).toMatchObject({ 'openai/fileParams': ['photos'] });
+    expect(publishTool?.inputSchema.properties?.photos).toMatchObject({
+      type: 'array',
+      items: {
+        required: ['download_url', 'file_id'],
+        properties: { file_name: { type: 'string' }, mime_type: { type: 'string' } },
+      },
+    });
+    expect(publishTool?.inputSchema.required).toContain('agentConfirmed');
+    expect(publishTool?.inputSchema.required).not.toContain('body');
+    const video = { kind: 'video', url: 'https://youtu.be/abcdefghijk?t=90' };
+    const photo = await sharp(randomBytes(256 * 256 * 3), { raw: { width: 256, height: 256, channels: 3 } })
+      .png().withMetadata().toBuffer();
+    const inline = { kind: 'image', base64: photo.toString('base64') };
+    const mixed = { operationId: 'mixedPost1', media: [inline, video] };
+    let uploadCount = 0;
+    const upload = jest.spyOn(CloudinaryHandler.prototype, 'uploadFile').mockImplementation(async () => ({
+      public_id: 'photo' + ++uploadCount,
+      secure_url: 'https://cdn.example.test/photo' + uploadCount + '.png',
+      original_filename: 'photo', resource_type: 'image', format: 'png',
+    }));
+    const remove = jest.spyOn(CloudinaryHandler.prototype, 'deleteFile').mockResolvedValue(undefined);
+    try {
+      expect((await call('athlete.publish', mixed)).isError).toBe(true);
+      for (const invalid of [
+        {}, { media: [] }, { media: Array(11).fill(video) },
+        { media: [{ kind: 'video', url: 'https://youtube.com.example.test/watch?v=abcdefghijk' }] },
+        { media: [{ kind: 'image', url: 'https://127.0.0.1/test.png' }] },
+        { media: [{ kind: 'image', url: 'not-a-url' }] },
+        { media: [{ kind: 'image', url: 'https://user:pass@cdn.example.test/a.jpg' }] },
+        { media: [{ kind: 'image', base64: 'dGVzdA==' }] },
+      ]) {
+        expect((await call('athlete.publish', { operationId: 'invalid01', agentConfirmed: true, ...invalid })).isError).toBe(true);
+      }
+      expect(upload).not.toHaveBeenCalled();
+      for (let i = 0; i < 2; i++) {
+        expect((await call('athlete.publish', { ...mixed, agentConfirmed: true })).structuredContent).toMatchObject({
+          result: { status: 'applied' },
+        });
+      }
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(upload.mock.calls[0][2]).toBe('users/test-' + String(owner).slice(-6) + '/uploads');
+      expect((await sharp(upload.mock.calls[0][0]).metadata()).exif).toBeUndefined();
+      const saved = await PostModel.findOne({ 'media.url': 'https://cdn.example.test/photo1.png' });
+      expect(saved?.body).toBeUndefined();
+      expect(String(saved?.profile.id)).toBe(String(athlete));
+      expect(saved?.media).toMatchObject([
+        { kind: 'image', width: 256, height: 256, processing: 'ready' },
+        { kind: 'video', url: 'https://www.youtube.com/embed/abcdefghijk', thumbUrl: 'https://img.youtube.com/vi/abcdefghijk/hqdefault.jpg' },
+      ]);
+      expect(mapPostCreated(saved!)?.thumbUrl).toBe('https://cdn.example.test/photo1.png');
+      expect((await call('athlete.publish', { ...mixed, media: [video], agentConfirmed: true })).isError).toBe(true);
+      const failure = { operationId: 'brokenPost', agentConfirmed: true, body: 'Do not post', media: [inline, { kind: 'image', base64: 'dGVzdA==' }] };
+      expect((await call('athlete.publish', failure)).isError).toBe(true);
+      expect(remove).toHaveBeenCalledWith('photo2');
+      expect(await PostModel.exists({ body: failure.body })).toBeNull();
+      const read = jest.spyOn(photoReader, 'postPhoto').mockResolvedValue({ data: photo, format: 'png', width: 256, height: 256 });
+      try {
+        const files = {
+          operationId: 'hostedPost', agentConfirmed: true, body: 'Two photos',
+          media: [{ kind: 'image', url: 'https://images.example.test/photo.jpg' }],
+          photos: [{ file_id: 'file_1', download_url: 'https://files.example.test/download?token=private' }],
+        };
+        expect((await call('athlete.publish', files)).structuredContent).toMatchObject({ result: { status: 'applied' } });
+        files.photos[0].download_url = 'https://files.example.test/download?token=refreshed';
+        expect((await call('athlete.publish', files)).structuredContent).toMatchObject({ result: { status: 'applied' } });
+        expect(read).toHaveBeenCalledTimes(2);
+        const posts = await PostModel.find({ body: files.body }).lean();
+        expect(posts).toHaveLength(1);
+        expect(posts[0].media).toHaveLength(2);
+        expect(JSON.stringify(posts)).not.toContain('token=');
+        expect(await Action.findOne({ grantId: g.grantId, operationId: files.operationId }).lean()).not.toHaveProperty('input');
+      } finally {
+        read.mockRestore();
+      }
+    } finally {
+      upload.mockRestore();
+      remove.mockRestore();
+    }
     expect((await player({ action: 'state' })).requests).toHaveLength(0);
     // A legacy portal proposal must never be executed by an agent or survive a feature lapse.
     await Action.create({
@@ -639,6 +724,13 @@ test('separate admin scopes, platform identity, scouting roles and revocation', 
     expect(await PostModel.findOne({ body: 'News' }).lean()).toMatchObject({
       userId: String(owner),
       profile: { type: 'admin' },
+    });
+    const highlight = { operationId: 'adminVideo', body: 'Highlights', media: [{ kind: 'video', url: 'https://www.youtube.com/shorts/abc1234-_YZ' }] };
+    expect((await client.callTool({ name: 'admin.publish', arguments: highlight })).isError).toBe(true);
+    expect((await client.callTool({ name: 'admin.publish', arguments: { ...highlight, agentConfirmed: true } })).structuredContent)
+      .toMatchObject({ result: { status: 'applied' } });
+    expect(await PostModel.findOne({ body: highlight.body }).lean()).toMatchObject({
+      userId: String(owner), profile: { type: 'admin' }, media: [{ kind: 'video', url: 'https://www.youtube.com/embed/abc1234-_YZ' }],
     });
     const draft = {
       operationId: 'newReport',

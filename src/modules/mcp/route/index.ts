@@ -23,6 +23,7 @@ import { read, reads } from '../service/read';
 import { writes } from '../service/writes';
 import { askOnReplacement, registry, requireAccess } from '../service/permissions';
 import { digest } from '../util/mcpCredentials';
+import { isPublish, publishHelp } from '../util/postMedia';
 
 function serverFor(a: Actor, tokenHash: string) {
   const server = new McpServer(
@@ -58,16 +59,17 @@ function serverFor(a: Actor, tokenHash: string) {
             .describe('Only after the owner approves the exact revision in chat.'),
         })
       : ask
-        ? schema.extend({
+        ? schema.safeExtend({
             agentConfirmed: z.literal(true).describe('You asked your human and they approved this exact action.'),
           })
         : schema;
     server.registerTool(
       key,
       {
-        description: [registry[key][0], policy].filter(Boolean).join(' · '),
+        description: [registry[key][0], isPublish(key) && publishHelp, policy].filter(Boolean).join(' · '),
+        ...(isPublish(key) ? { _meta: { 'openai/fileParams': ['photos'] } } : {}),
         inputSchema,
-        annotations: { readOnlyHint: !write, destructiveHint: write, idempotentHint: true, openWorldHint: false },
+        annotations: { readOnlyHint: !write, destructiveHint: write, idempotentHint: true, openWorldHint: isPublish(key) },
       },
       async (raw: any) => {
         try {
@@ -132,8 +134,10 @@ export function agentRoutes(config = readConfig()) {
   const api = express.Router();
   api.use(security);
   api.use('/oauth', createOAuthRoutes(new McpOAuthService(new McpOAuthHandler(config), limits, config)));
-  api.use(express.json({ limit: '128kb' }));
-  api.post('/portal', browserGuard, async (req, res, next) => {
+  const normalJson = express.json({ limit: '128kb' });
+  // Only authenticated publishers can send larger bodies for inline images.
+  const publishJson = express.json({ limit: '14mb' });
+  api.post('/portal', normalJson, browserGuard, async (req, res, next) => {
     try {
       await limits.consume('portal', req.ip || 'unknown', 120);
       const header = req.get('authorization') || '';
@@ -168,6 +172,11 @@ export function agentRoutes(config = readConfig()) {
       const info = await tokens.verifyAccessToken(auth.slice(7));
       await limits.consume('calls', String(info.extra?.grantId), 90);
       Object.assign(req, { auth: info });
+      const parse = info.extra?.canPublish ? publishJson : normalJson;
+      await new Promise<void>((resolve, reject) => parse(req, res, (error) => error ? reject(error) : resolve()));
+      const isPost = req.body?.method === 'tools/call' && isPublish(req.body.params?.name);
+      if (parse === publishJson && req.body && !isPost && Buffer.byteLength(JSON.stringify(req.body)) > 128 * 1024)
+        throw new McpError('request_too_large', 'Only post photos can exceed 128 KiB.', 413);
       await handler(req, res, req.body);
     } catch (error) {
       try {

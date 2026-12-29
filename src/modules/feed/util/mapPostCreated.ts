@@ -26,7 +26,7 @@ type MinimalPost = {
   }>;
   visibility: 'public' | 'followers' | 'private';
   isDeleted: boolean;
-  moderation?: { status: 'clean' | 'flagged' | 'removed' };
+  moderation?: { status: 'clean' | 'flagged' | 'limited' | 'removed' };
   createdAt?: Date;
 };
 

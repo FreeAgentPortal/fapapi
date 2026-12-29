@@ -2,6 +2,7 @@ import { ReportSchedulerCron } from '../modules/search-preferences/cron/ReportSc
 import { AthleteSchedulerCron } from '../modules/profiles/cron/AthleteScheduler.cron';
 import { PaymentSchedulerCron } from '../modules/payment/cron/PaymentScheduler.cron';
 import { EventSchedulerCron } from '../modules/feed/cron/EventScheduler.cron';
+import { schedulePostMediaCleanup } from '../modules/feed/cron/PostMediaCleanup.cron';
 import { UnreadMessageAlertScheduler } from '../modules/messaging/cron/UnreadMessageAlertScheduler.cron';
 import { JobSchedulerCron } from '../modules/jobs/cron/JobScheduler.cron';
 import { ManagedAthleteOutboxCron } from '../modules/profiles/agent/cron/ManagedAthleteOutbox.cron';
@@ -11,6 +12,7 @@ import { resumeRemovals } from '../modules/user/service/removal/AccountRemoval.s
 
 export const cronJobs = async () => {
   EventSchedulerCron.init();
+  schedulePostMediaCleanup();
   ManagedAthleteOutboxCron.init();
   // only init if not in development mode
   if (process.env.NODE_ENV === 'development') {

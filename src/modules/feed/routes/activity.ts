@@ -2,6 +2,7 @@ import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware'; 
 import { ActivityService } from '../services/Activity.service';
+import { deleteActivity } from '../handlers/PostModeration.handler';
 
 const router = express.Router();
 
@@ -15,5 +16,5 @@ team.get('/:id', service.getResource);
 
 router.route('/').post(service.create);
 router.route('/:id').put(service.updateResource);
-team.delete('/:id', service.removeResource);
+team.delete('/:id', deleteActivity);
 export default router;

@@ -49,8 +49,8 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
     content: string;
     authorName: string;
     authorAvatarUrl?: string;
-  }): Promise<PostCommentDoc & Document> {
-    const comment = await this.Schema.create({
+  }, session: mongoose.ClientSession): Promise<PostCommentDoc & Document> {
+    const [comment] = await this.Schema.create([{
       postId: data.postId,
       userId: data.userId,
       profile: {
@@ -63,7 +63,7 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
       moderation: {
         status: 'approved', // Auto-approve by default
       },
-    });
+    }], { session });
 
     return comment;
   }
@@ -127,10 +127,11 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
   /**
    * Flag a comment for moderation
    */
-  async flagComment(commentId: string, userId: string, reason: string): Promise<(PostCommentDoc & Document) | null> {
+  async flagComment(commentId: string, userId: string, reason: string, postId: string): Promise<(PostCommentDoc & Document) | null> {
     const comment = await this.Schema.findOneAndUpdate(
       {
         _id: commentId,
+        postId,
         isDeleted: false,
       },
       {

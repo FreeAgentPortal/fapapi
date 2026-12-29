@@ -1,8 +1,10 @@
 import { passive, teamRoutes } from '../../auth/imposter/policy';
 import { PostInteractionService } from '../services/PostInteraction.service';
+import { requireVisibleActivity } from '../handlers/PostModeration.handler';
 import CommentInteractionService from '../services/CommentInteraction.service';
 
 export function registerInteractions(team: ReturnType<typeof teamRoutes>) {
+  team.use('/:postId/:interaction', requireVisibleActivity);
   const service = new PostInteractionService();
   const commentService = new CommentInteractionService();
 

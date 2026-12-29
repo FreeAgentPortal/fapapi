@@ -6,7 +6,9 @@ import { PostModel } from '../model/Post.model';
 import asyncHandler from '../../../middleware/asyncHandler';
 import error from '../../../middleware/error';
 import { AdvFilters } from '../../../utils/advFilter/AdvFilters';
-import { ActivityModel } from '../model/Activity.model';
+import mongoose from 'mongoose';
+import { ErrorUtil } from '../../../middleware/ErrorUtil';
+import { visiblePost } from '../util/postVisibility';
 import logger from '../../../utils/logger';
 import { publishPostActivity } from './PostActivityEvents';
 
@@ -14,7 +16,7 @@ export default class CommentInteractionService extends CRUDService {
   protected handler: CommentHandler;
 
   private commentScope(req: AuthenticatedRequest) {
-    return req.imposter ? { postId: req.params.postId, 'profile.id': req.imposter.teamId, 'profile.type': 'TeamProfile' } : {};
+    return req.imposter ? { postId: req.params.postId, 'profile.id': req.imposter.teamId, 'profile.type': 'TeamProfile' } : { postId: req.params.postId };
   }
 
   constructor() {
@@ -94,29 +96,20 @@ export default class CommentInteractionService extends CRUDService {
         });
       }
 
-      const post = await ActivityModel.findById(postId);
-      if (!post) {
-        return res.status(404).json({
-          success: false,
-          message: 'Post not found',
-        });
-      }
-
       const authorName = authReq.imposter?.teamName ?? authReq.user.fullName.trim();
       const authorAvatarUrl = authReq.user.profileImageUrl || '';
 
-      const comment = await this.handler.createComment({ 
-        profileType,
-        postId,
-        userId,
-        profileId,
-        content: content.trim(),
-        authorName,
-        authorAvatarUrl,
-      });
-
-      await ActivityModel.findByIdAndUpdate(postId, {
-        $inc: { 'counts.comments': 1 },
+      const comment = await mongoose.connection.transaction(async session => {
+        if (res.locals.sourcePostId) {
+          const result = await PostModel.updateOne(
+            { _id: res.locals.sourcePostId, ...visiblePost(false), allowComments: { $ne: false } },
+            { $inc: { 'counts.comments': 1 }, $addToSet: { activityIds: postId } }, { session, timestamps: false }
+          );
+          if (!result.matchedCount) throw new ErrorUtil('Comments unavailable.', 404);
+        }
+        return this.handler.createComment({
+          profileType, postId, userId, profileId, content: content.trim(), authorName, authorAvatarUrl,
+        }, session);
       });
       if (!authReq.imposter) {
         void publishPostActivity('post.comment', postId, String(userId), String(comment._id));
@@ -204,9 +197,10 @@ export default class CommentInteractionService extends CRUDService {
         });
       }
 
-      await PostModel.findByIdAndUpdate(postId, {
-        $inc: { 'counts.comments': -1 },
-      });
+      if (res.locals.sourcePostId) await PostModel.updateOne(
+        { _id: res.locals.sourcePostId, 'counts.comments': { $gt: 0 } },
+        { $inc: { 'counts.comments': -1 } }, { timestamps: false }
+      );
 
       return res.status(200).json({
         success: true,
@@ -271,7 +265,7 @@ export default class CommentInteractionService extends CRUDService {
         });
       }
 
-      const comment = await this.handler.flagComment(commentId, userId, reason.trim());
+      const comment = await this.handler.flagComment(commentId, userId, reason.trim(), req.params.postId);
 
       if (!comment) {
         return res.status(404).json({

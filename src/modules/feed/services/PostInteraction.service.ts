@@ -28,7 +28,7 @@ export class PostInteractionService {
         return res.status(401).json({ success: false, message: 'Authentication required' });
       }
 
-      const result = await this.handler.addReaction(postId, userId, reactionType);
+      const result = await this.handler.addReaction(postId, userId, reactionType, res.locals.sourcePostId);
       if (result.isNew && !(req as AuthenticatedRequest).imposter) {
         void publishPostActivity('post.reaction', postId, userId, String(result.reaction._id));
       }
@@ -57,7 +57,7 @@ export class PostInteractionService {
         return res.status(401).json({ success: false, message: 'Authentication required' });
       }
 
-      const removed = await this.handler.removeReaction(postId, userId);
+      const removed = await this.handler.removeReaction(postId, userId, res.locals.sourcePostId);
 
       if (!removed) {
         return res.status(404).json({ success: false, message: 'Reaction not found' });
@@ -116,7 +116,7 @@ export class PostInteractionService {
         return res.status(401).json({ success: false, message: 'Authentication required' });
       }
 
-      const isNew = await this.handler.recordView(postId, userId, viewDurationMs);
+      const isNew = await this.handler.recordView(postId, userId, viewDurationMs, res.locals.sourcePostId);
 
       return res.status(200).json({
         success: true,
@@ -144,7 +144,7 @@ export class PostInteractionService {
         return res.status(401).json({ success: false, message: 'Authentication required' });
       }
 
-      const share = await this.handler.recordShare(postId, userId, shareType, repostId);
+      const share = await this.handler.recordShare(postId, userId, shareType, repostId, res.locals.sourcePostId);
 
       return res.status(201).json({
         success: true,
