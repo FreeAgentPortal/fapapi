@@ -18,6 +18,7 @@ import Billing from '../../auth/model/BillingAccount';
 import { AthleteModel } from '../../profiles/athlete/models/AthleteModel';
 import Team from '../../profiles/team/model/TeamModel';
 import { McpOAuthHandler } from '../handlers/McpOAuth.handler';
+import { museCallback, museClientId } from '../util/oauthContracts';
 import { McpTokenHandler } from '../handlers/McpToken.handler';
 import { digest } from '../util/mcpCredentials';
 import bcrypt from 'bcryptjs';
@@ -900,4 +901,88 @@ test('existing connections inherit chat policy and keep their original annual de
   expect(renewed.expiresAt.getTime()).toBeGreaterThan(Date.now() + 364 * 86400000);
   expect(renewed.modes).toEqual(expected);
   await manageGrant('revoke');
+});
+
+test('Muse can omit resource without changing the audience, callback, PKCE or grant permissions', async () => {
+  const verifier = 'M'.repeat(64);
+  const request = {
+    client_id: museClientId,
+    redirect_uri: museCallback,
+    response_type: 'code',
+    state: 'muse-test',
+    scope: 'mcp:read mcp:write',
+    code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+  };
+  const register = { action: 'register', clientId: museClientId, name: 'Meta Muse' };
+  await expect(oauth.beginConsent(request)).rejects.toThrow('preregistered');
+  await expect(manage({ ...register, redirectUris: [callback] })).rejects.toThrow();
+  await manage({ ...register, redirectUris: [museCallback] });
+  const connection = await player({
+    action: 'connect',
+    clientId: museClientId,
+    name: 'Muse test',
+    modes: { 'athlete.quota': 'allow' },
+  });
+  for (const change of [
+    { client_id: 'sample', redirect_uri: callback, scope: 'agent' },
+    { resource: '' },
+    { resource: [config.resource] },
+    { resource: 'https://wrong.example.test/mcp' },
+    { redirect_uri: callback },
+    { code_challenge_method: 'plain' },
+    { scope: 'mcp:read' },
+  ])
+    await expect(oauth.beginConsent({ ...request, ...change })).rejects.toThrow();
+
+  const intent = await oauth.beginConsent(request);
+  expect(intent.scopes).toEqual(['agent']);
+  const redirect = new URL(
+    await oauth.finishConsent(
+      {
+        intent: intent.intent,
+        csrf: intent.csrf,
+        email,
+        password,
+        connection: connection.grantId,
+        decision: 'approve',
+      },
+      intent.csrf,
+      config.origin
+    )
+  );
+  expect(redirect.origin + redirect.pathname).toBe(museCallback);
+  expect(redirect.searchParams.get('state')).toBe(request.state);
+  const tokenBody = {
+    client_id: museClientId,
+    grant_type: 'authorization_code',
+    code: redirect.searchParams.get('code'),
+    redirect_uri: museCallback,
+    code_verifier: verifier,
+  };
+  const headers = { 'content-type': 'application/x-www-form-urlencoded', 'content-length': '100' };
+  for (const change of [
+    { resource: '' },
+    { resource: 'https://wrong.example.test/mcp' },
+    { redirect_uri: callback },
+    { client_id: 'sample' },
+    { grant_type: 'client_credentials' },
+    { code_verifier: undefined },
+  ])
+    await expect(oauth.exchange({ ...tokenBody, ...change }, headers)).rejects.toThrow();
+  await expect(oauth.exchange(tokenBody, { ...headers, authorization: 'Basic abc' })).rejects.toThrow();
+  const first = (await oauth.exchange(tokenBody, headers)).body as any;
+  const refresh = { client_id: museClientId, grant_type: 'refresh_token', refresh_token: first.refresh_token };
+  await expect(oauth.exchange({ ...refresh, resource: 'https://wrong.example.test/mcp' }, headers)).rejects.toThrow();
+  await expect(oauth.exchange({ ...refresh, client_id: 'sample' }, headers)).rejects.toThrow();
+  const renewed = (await oauth.exchange(refresh, headers)).body as any;
+  expect((await tokens.verifyAccessToken(renewed.access_token)).resource?.href).toBe(config.resource);
+  const client = await connect(renewed.access_token);
+  try {
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['athlete.quota']);
+    expect((await client.callTool({ name: 'athlete.quota', arguments: {} })).isError).not.toBe(true);
+  } finally {
+    await client.close();
+    await player({ action: 'manage', grantId: connection.grantId, change: 'revoke' });
+  }
 });

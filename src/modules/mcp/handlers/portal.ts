@@ -23,6 +23,7 @@ import { McpError } from '../util/McpError';
 import { digest, opaque } from '../util/mcpCredentials';
 import { transaction } from '../util/mcpTransaction';
 import { grantExpiry, nextGrantExpiry } from '../util/grantExpiry';
+import { museCallback, museClientId } from '../util/oauthContracts';
 
 const label = z
   .string()
@@ -253,6 +254,11 @@ export async function portal(
         requireAccess(
           !cmd.machineOwner && cmd.redirectUris.length === 1 && cmd.redirectUris[0] === codexCallback,
           'Register the exact Codex pilot callback.'
+        );
+      if (cmd.clientId === museClientId)
+        requireAccess(
+          !cmd.machineOwner && cmd.redirectUris.length === 1 && cmd.redirectUris[0] === museCallback,
+          'Register Muse as an interactive application with its exact callback.'
         );
       if (cmd.machineOwner) {
         requireAccess((await adminAccess(cmd.machineOwner, session)).machine && !cmd.redirectUris.length);

@@ -1,6 +1,29 @@
 import { z } from 'zod';
 import { CAPABILITIES } from '../types/McpTypes';
 
+export const museClientId = 'fap-muse-pilot';
+export const museCallback = 'https://agent.meta.ai/api/hatch/oauth/callback';
+
+/** Muse may omit the audience and request its read/write scope pair. Only normalize
+ * the public, pre-registered Muse flow. The normal schemas and audience checks still run.
+ */
+export function museParameters(input: unknown, resource: string, phase: 'authorize' | 'token'): unknown {
+  if (!input || typeof input !== 'object' || !('client_id' in input) || input.client_id !== museClientId) return input;
+  const params = input as Record<string, unknown>;
+  const refresh = phase === 'token' && params.grant_type === 'refresh_token';
+  if (phase === 'token' && !refresh && params.grant_type !== 'authorization_code') return input;
+  if (!refresh && params.redirect_uri !== museCallback) return input;
+  if (refresh && params.redirect_uri !== undefined && params.redirect_uri !== museCallback) return input;
+
+  // Never widen a read-only request or replace an explicitly supplied resource.
+  const pairedScopes = params.scope === 'mcp:read mcp:write' || params.scope === 'mcp:write mcp:read';
+  return {
+    ...params,
+    ...(!('resource' in params) ? { resource } : {}),
+    ...(pairedScopes ? { scope: 'agent' } : {}),
+  };
+}
+
 /** Browser authorization parameters are validated before any callback is trusted or consent is displayed. */
 export const authorizationSchema = z.object({
   client_id: z.string().min(1).max(128),

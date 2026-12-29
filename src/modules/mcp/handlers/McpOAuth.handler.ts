@@ -2,7 +2,7 @@ import OAuth2Server from '@node-oauth/oauth2-server';
 import Auth from '../../auth/model/User';
 import { McpConfig } from '../types/McpTypes';
 import { McpError } from '../util/McpError';
-import { authorizationSchema, tokenSchema, consentSchema, requestedScopes } from '../util/oauthContracts';
+import { authorizationSchema, tokenSchema, consentSchema, requestedScopes, museParameters } from '../util/oauthContracts';
 import { opaque, digest, equalSecret } from '../util/mcpCredentials';
 import { transaction } from '../util/mcpTransaction';
 import { McpClient } from '../model/McpClient';
@@ -18,7 +18,7 @@ export class McpOAuthHandler {
 
   /** Validate preregistration and bind the browser's consent attempt to a short-lived, server-stored intent. */
   async beginConsent(input: unknown) {
-    const query = authorizationSchema.parse(input);
+    const query = authorizationSchema.parse(museParameters(input, this.config.resource, 'authorize'));
     if (query.resource !== this.config.resource)
       throw new McpError('invalid_target', 'The requested resource is not this MCP server.');
     const scopes = requestedScopes(query.scope);
@@ -123,7 +123,8 @@ export class McpOAuthHandler {
 
   /** Exchange credentials through the OAuth library with an explicit audience and mandatory S256 code verification. */
   async exchange(input: unknown, headers: Record<string, string>) {
-    const body = tokenSchema.parse(input);
+    // A Basic-authenticated client cannot select another client's compatibility rules via the body.
+    const body = tokenSchema.parse(headers.authorization ? input : museParameters(input, this.config.resource, 'token'));
     if (body.resource !== this.config.resource)
       throw new McpError('invalid_target', 'The requested resource is not this MCP server.');
     if (body.scope) requestedScopes(body.scope);

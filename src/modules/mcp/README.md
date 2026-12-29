@@ -58,6 +58,14 @@ FAP_BROWSER_GUARD=false
 - For a private service, allow machine credentials for one admin, register a dedicated machine client for that user with no callbacks and let that admin create its connection. Store the one-time secret in the service's secret manager. POST form-encoded `grant_type=client_credentials`, client credentials, `scope=agent` and the same `resource` to `/api/v1/mcp/oauth/token`. Request another access token when needed. Rotating the secret invalidates sessions and outstanding approvals.
 - Use MCP `tools/list` to see the connection's available tools and schemas. Agents choose when to poll, summarize and notify their owner. The platform does not run external agents on a schedule.
 
+### Meta Muse
+
+1. In the admin portal, open **AI Agents → Administration → Application registry → Register Meta Muse**. Approve the public client `fap-muse-pilot` once with the single callback `https://agent.meta.ai/api/hatch/oauth/callback`. No client secret or new environment setting is needed.
+2. In the desired athlete or admin portal, open **AI Agents → Connections → New connection**, select **Meta Muse**, choose permissions and save. Keep the connection ID in the portal.
+3. Copy the prompt from the [Muse guide](https://thefreeagentportal.com/ai-agents/muse). Muse can read the [plain-text instructions](https://thefreeagentportal.com/ai-agents/muse/setup.txt) without a session. Enter the connection ID and credentials only on the FreeAgentPortal consent screen. Verify the tools returned by `tools/list` before requesting any changes.
+
+The public guide targets the production resource. For the registered Muse client only, the server defaults an omitted `resource` to its configured MCP resource on authorization, code exchange and refresh. An empty or incorrect value fails. The exact scope pair `mcp:read mcp:write` in either order maps to `agent`, subject to the connection's saved permissions and current access. If Muse sends a different callback, stop and verify the new URI before changing the registration.
+
 ## Tools and restrictions
 
 | Area | Tools | Boundary |

@@ -7,6 +7,7 @@ import { Capability, McpConfig } from '../types/McpTypes';
 import { opaque, digest, equalSecret } from '../util/mcpCredentials';
 import { loadActor, touchActor } from './McpAccess.handler';
 import { audit } from './McpAudit.handler';
+import { museCallback, museClientId } from '../util/oauthContracts';
 
 /**
  * MongoDB adapter for the OAuth library. One instance belongs to one transaction,
@@ -36,6 +37,11 @@ export class McpOAuthModel {
     )
       return false;
     if (this.phase === 'token' && !client.confidential && clientSecret) return false;
+    if (
+      clientId === museClientId &&
+      (client.kind !== 'interactive' || client.confidential || !client.redirectUris.includes(museCallback))
+    )
+      return false;
     this.authenticatedClientId = clientId;
     return {
       id: clientId,
