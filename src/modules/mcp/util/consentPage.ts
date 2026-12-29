@@ -1,4 +1,5 @@
 import { consentStyles } from './consentPage.styles';
+import { MCP_PATH } from '../types/McpTypes';
 
 /** Escape all untrusted client metadata and browser parameters before including them in the consent form. */
 export function escapeHtml(value: string): string {
@@ -65,7 +66,7 @@ export function consentPage(clientName: string, scopes: string[], intent: string
           <h2 class="step" id="account-title"><span class="step-number" aria-hidden="true">02</span> Authorize with your account</h2>
           <h2>Sign in to FreeAgentPortal</h2>
           <p class="account-intro" id="account-help">Use the FreeAgentPortal account approved for this agent connection.</p>
-          <form method="post" aria-describedby="account-help privacy-note">
+          <form method="post" action="${MCP_PATH}/oauth/authorize" aria-describedby="account-help privacy-note">
             <input type="hidden" name="intent" value="${escapeHtml(intent)}">
             <input type="hidden" name="csrf" value="${escapeHtml(csrf)}">
             <div class="fields">
@@ -93,6 +94,26 @@ export function consentPage(clientName: string, scopes: string[], intent: string
     </main>
     <footer>Only connect agents you recognize and trust.</footer>
   </div>
+</body>
+</html>`;
+}
+
+/** Only the server-issued callback is passed here. No form data or scripts are needed. */
+export function museReturnPage(location: string): string {
+  const callback = escapeHtml(location);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="refresh" content="0;url=${callback}">
+  <title>Returning to Muse</title>
+</head>
+<body>
+  <main>
+    <h1>Returning to Muse</h1>
+    <p>If Muse doesn’t open automatically, <a href="${callback}" rel="noreferrer">continue to Muse</a>.</p>
+  </main>
 </body>
 </html>`;
 }

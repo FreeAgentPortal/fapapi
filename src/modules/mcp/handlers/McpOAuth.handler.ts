@@ -2,7 +2,7 @@ import OAuth2Server from '@node-oauth/oauth2-server';
 import Auth from '../../auth/model/User';
 import { McpConfig } from '../types/McpTypes';
 import { McpError } from '../util/McpError';
-import { authorizationSchema, tokenSchema, consentSchema, requestedScopes, museParameters } from '../util/oauthContracts';
+import { authorizationSchema, tokenSchema, consentSchema, requestedScopes, museParameters, museCallback } from '../util/oauthContracts';
 import { opaque, digest, equalSecret } from '../util/mcpCredentials';
 import { transaction } from '../util/mcpTransaction';
 import { McpClient } from '../model/McpClient';
@@ -37,9 +37,10 @@ export class McpOAuthHandler {
       payload: query,
     });
 
-    // Allow browser redirects to the origins of this client's
-    // explicitly registered callbacks.
-    const callbackOrigins = [...new Set(client.redirectUris.map((uri: any) => new URL(uri).origin))];
+    // Muse navigates from a separate page, so its credential form only needs 'self'.
+    const callbackOrigins = query.redirect_uri === museCallback
+      ? []
+      : [...new Set(client.redirectUris.map((uri: string) => new URL(uri).origin))];
 
     return {
       name: client.name,

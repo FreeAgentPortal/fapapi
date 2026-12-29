@@ -5,7 +5,8 @@ import { McpOAuthHandler } from '../handlers/McpOAuth.handler';
 import { McpRateLimitHandler } from '../handlers/McpRateLimit.handler';
 import { audit } from '../handlers/McpAudit.handler';
 import { McpConfig, MCP_PATH } from '../types/McpTypes';
-import { consentPage } from '../util/consentPage';
+import { consentPage, museReturnPage } from '../util/consentPage';
+import { museCallback } from '../util/oauthContracts';
 import { consentStyleSource } from '../util/consentPage.styles';
 import { failure } from '../util/McpError';
 
@@ -29,11 +30,10 @@ export class McpOAuthService {
         path: `${MCP_PATH}/oauth`,
         maxAge: 300000,
       });
+      const formTargets = ["'self'", ...consent.callbackOrigins].join(' ');
       res.set(
         'Content-Security-Policy',
-        `default-src 'none'; style-src ${consentStyleSource}; form-action 'self' ${consent.callbackOrigins.join(
-          ' '
-        )}; frame-ancestors 'none'; base-uri 'none'`
+        `default-src 'none'; style-src ${consentStyleSource}; form-action ${formTargets}; frame-ancestors 'none'; base-uri 'none'`
       );
       res.set('Referrer-Policy', 'strict-origin');
       res.type('html').send(consentPage(consent.name, consent.scopes, consent.intent, consent.csrf));
@@ -54,6 +54,13 @@ export class McpOAuthService {
           ?.slice('fap_mcp_csrf='.length) || '';
       const location = await this.handler.finishConsent(req.body, cookie, req.get('origin'));
       res.clearCookie('fap_mcp_csrf', { secure: true, httpOnly: true, sameSite: 'strict', path: `${MCP_PATH}/oauth` });
+      // Chromium checks form-action through the entire 303 chain, including redirects
+      // made by Muse. End the POST here and navigate to the validated callback by GET.
+      if (location.startsWith(museCallback + '?')) {
+        res.set('Content-Security-Policy', "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'");
+        res.type('html').send(museReturnPage(location));
+        return;
+      }
       res.redirect(303, location);
     } catch (error) {
       await this.denial(error, next);

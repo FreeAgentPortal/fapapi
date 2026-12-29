@@ -937,20 +937,48 @@ test('Muse can omit resource without changing the audience, callback, PKCE or gr
 
   const intent = await oauth.beginConsent(request);
   expect(intent.scopes).toEqual(['agent']);
-  const redirect = new URL(
-    await oauth.finishConsent(
-      {
-        intent: intent.intent,
-        csrf: intent.csrf,
-        email,
-        password,
-        connection: connection.grantId,
-        decision: 'approve',
-      },
-      intent.csrf,
-      config.origin
-    )
-  );
+  const authorize = address + '/api/v1/mcp/oauth/authorize';
+  const submit = async (decision: 'approve' | 'deny') => {
+    const response = await fetch(authorize + '?' + new URLSearchParams(request));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toContain("form-action 'self';");
+    const form = await response.text();
+    expect(form).toContain('action="/api/v1/mcp/oauth/authorize"');
+    const csrf = form.match(/name="csrf" value="([^"]+)"/)![1];
+    const body = new URLSearchParams({
+      intent: form.match(/name="intent" value="([^"]+)"/)![1],
+      csrf,
+      decision,
+      ...(decision === 'approve' ? { email, password, connection: connection.grantId } : {}),
+    });
+    const post = (cookie: string) => fetch(authorize, {
+      method: 'POST',
+      headers: { origin: config.origin, cookie },
+      body,
+      redirect: 'manual',
+    });
+    const cookie = response.headers.get('set-cookie')!.split(';')[0];
+    expect(cookie).toBe('fap_mcp_csrf=' + csrf);
+    if (decision === 'approve') expect((await post('fap_mcp_csrf=wrong')).status).toBe(403);
+    const result = await post(cookie);
+    expect(result.status).toBe(200);
+    expect(result.headers.get('location')).toBeNull();
+    expect(result.headers.get('content-security-policy')).toContain("form-action 'none'");
+    expect(result.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    const page = await result.text();
+    expect(page).not.toMatch(/<script|<form/);
+    for (const secret of [password, email, csrf, connection.grantId]) expect(page).not.toContain(secret);
+    const target = page.match(/http-equiv="refresh" content="0;url=([^"]+)"/)![1];
+    expect(page).toContain(`href="${target}"`);
+    return new URL(target.replace(/&amp;/g, '&'));
+  };
+  const declined = await submit('deny');
+  expect(declined.origin + declined.pathname).toBe(museCallback);
+  expect(declined.searchParams.get('error')).toBe('access_denied');
+  expect(declined.searchParams.has('code')).toBe(false);
+  expect(declined.searchParams.get('state')).toBe(request.state);
+  const redirect = await submit('approve');
   expect(redirect.origin + redirect.pathname).toBe(museCallback);
   expect(redirect.searchParams.get('state')).toBe(request.state);
   const tokenBody = {
