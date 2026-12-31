@@ -22,7 +22,11 @@ export class PostHandler extends CRUDHandler<Post> {
     const results = await super.fetchAll({ ...options, filters: [...options.filters, visiblePost(true)] });
     for (const result of results) {
       // Aggregation bypasses the schema's select:false projection.
-      for (const post of result.entries) delete post.activityIds;
+      for (const post of result.entries) {
+        delete post.activityIds;
+        delete post.pendingReportCount;
+        delete post.reportEscalation;
+      }
       await this.inflationHandler.inflateObjectProfiles(result.entries);
     }
     return results;

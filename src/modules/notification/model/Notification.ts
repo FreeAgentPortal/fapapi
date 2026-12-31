@@ -10,6 +10,7 @@ export interface NotificationType extends mongoose.Document {
   opened: boolean;
   reminderOnly?: boolean;
   entityId: ObjectId;
+  appealActionId?: ObjectId;
   dedupeKey?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -50,6 +51,7 @@ const NotificationSchema = new Schema<NotificationAttributes>(
       default: false,
     },
     entityId: mongoose.Schema.Types.ObjectId,
+    appealActionId: { type: mongoose.Schema.Types.ObjectId, immutable: true },
     dedupeKey: { type: String, trim: true },
   },
   {

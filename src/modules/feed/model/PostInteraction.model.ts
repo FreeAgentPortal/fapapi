@@ -109,15 +109,17 @@ const PostCommentSchema = new Schema(
     moderation: {
       status: {
         type: String,
-        enum: ['pending', 'approved', 'flagged', 'removed'],
+        enum: ['pending', 'approved', 'flagged', 'limited', 'removed'],
         default: 'approved',
         index: true,
       },
-      flaggedBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
-      flagReason: { type: String },
-      moderatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
-      moderatedAt: { type: Date },
+      flaggedBy: { type: [Schema.Types.ObjectId], select: false, default: undefined },
+      flagReason: { type: String, select: false },
+      moderatedBy: { type: Schema.Types.ObjectId, select: false },
+      moderatedAt: { type: Date, select: false },
     },
+    pendingReportCount: { type: Number, select: false, min: 0 },
+    reportEscalation: { type: String, enum: ['priority', 'auto-hidden'], select: false },
 
     // Soft delete
     isDeleted: { type: Boolean, default: false, index: true },
@@ -134,6 +136,8 @@ PostCommentSchema.index({ postId: 1, createdAt: -1 }); // get comments for a pos
 PostCommentSchema.index({ userId: 1, createdAt: -1 }); // user's comment history
 PostCommentSchema.index({ profileId: 1, createdAt: -1 }); // profile's comment history
 PostCommentSchema.index({ 'moderation.status': 1, createdAt: -1 }); // moderation queue
+PostCommentSchema.index({ reportEscalation: -1, pendingReportCount: -1, createdAt: -1, _id: -1 },
+  { partialFilterExpression: { pendingReportCount: { $gt: 0 } } });
 
 export type PostCommentDoc = InferSchemaType<typeof PostCommentSchema>;
 export const PostCommentModel = mongoose.models.PostComment || mongoose.model('PostComment', PostCommentSchema);

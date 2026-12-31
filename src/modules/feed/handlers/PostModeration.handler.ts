@@ -1,24 +1,15 @@
-import { NextFunction, Response } from 'express';
-import { isObjectIdOrHexString, Types } from 'mongoose';
+import { Response } from 'express';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { ErrorUtil } from '../../../middleware/ErrorUtil';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
-import { ActivityModel } from '../model/Activity.model';
-import { canManagePosts, deletePost, listPosts, moderatePost } from '../services/PostModeration.service';
-import { postCollection, visibleActivityStages } from '../util/postVisibility';
+import { countAwaitingReview, listPosts, moderationHistory } from '../services/ModerationQueue.service';
+import { decide } from '../services/PostModeration.service';
+import { moderator } from '../util/postAccess';
 import { ActivityInflationHandler } from './ActivityInflation.handler';
 
-export function authorScope(req: AuthenticatedRequest) {
-  if (req.imposter) return { 'profile.type': 'team', 'profile.id': req.imposter.teamId };
-  if (!req.user?._id) throw new ErrorUtil('Authentication required.', 401);
-  return { userId: String(req.user._id) };
-}
-
-export const requireModerator = asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
-  const allowed = !req.imposter && req.user?._id && await canManagePosts(String(req.user._id),
-    req.method === 'DELETE' ? ['content.delete'] : req.method === 'PATCH' ? ['content.moderate'] : ['content.moderate', 'content.delete']);
-  if (!allowed) throw new ErrorUtil('Content management permission required.', 403);
-  next();
+export const pendingModerationCount = asyncHandler(async (_req: AuthenticatedRequest, res: Response) => {
+  const payload = await countAwaitingReview();
+  return res.set('Cache-Control', 'private, no-store').json({ success: true, payload });
 });
 
 export const moderationList = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
@@ -27,50 +18,26 @@ export const moderationList = asyncHandler(async (req: AuthenticatedRequest, res
   if (!Number.isSafeInteger(page) || page < 1 || typeof status !== 'string' || typeof search !== 'string' || search.length > 160) {
     throw new ErrorUtil('Invalid search or page.', 400);
   }
-  const { posts, metadata } = await listPosts(page, status, search.trim());
-  await new ActivityInflationHandler().inflateObjectProfiles(posts);
+  const kind = req.query.kind ?? 'post';
+  if (typeof kind !== 'string') throw new ErrorUtil('Invalid content type.', 400);
+  const { posts, metadata } = await listPosts(page, status, search.trim(), kind);
+  await new ActivityInflationHandler().inflateObjectProfiles(posts.filter(item => item.kind === 'post'));
   return res.json({ success: true, payload: posts, metadata });
 });
 
+export const history = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const payload = await moderationHistory(req.params.id!, Number(req.query.page ?? 1));
+  if (payload.post) await new ActivityInflationHandler().inflateObjectProfiles([payload.post]);
+  return res.set('Cache-Control', 'private, no-store').json({ success: true, payload });
+});
+
+export const markReportsReviewed = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  await decide({ id: req.params.id!, comment: false }, 'none', req.body?.reportIds, moderator(req), true);
+  return res.json({ success: true });
+});
+
 export const updateModeration = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-  await moderatePost(req.params.id!, req.body?.status);
+  const target = { id: req.params.commentId ?? req.params.id, comment: !!req.params.commentId };
+  await decide(target, req.body?.status, req.body?.reportIds ?? [], moderator(req));
   return res.json({ success: true });
-});
-
-export const adminDelete = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-  await deletePost(req.params.id!, {});
-  return res.json({ success: true });
-});
-
-export const ownerDelete = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-  await deletePost(req.params.id!, authorScope(req));
-  return res.json({ success: true });
-});
-
-export const deleteActivity = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-  const id = req.params.id;
-  if (!isObjectIdOrHexString(id)) throw new ErrorUtil('Invalid activity ID.', 400);
-  const activity = await ActivityModel.findById(id).select('object actorId');
-  if (!activity) throw new ErrorUtil('Activity unavailable.', 404);
-  const admin = !req.imposter && req.user?._id && await canManagePosts(String(req.user._id), ['content.delete']);
-  if (postCollection.test(activity.object.collection)) {
-    await deletePost(activity.object.id, admin ? {} : authorScope(req));
-  } else {
-    // An event card can be taken down without deleting the event or registrations.
-    const teamId = req.imposter?.teamId ?? req.user.profileRefs?.team;
-    if (!admin && !(teamId && activity.actorId === 'team:' + teamId)) throw new ErrorUtil('Activity unavailable.', 403);
-    await ActivityModel.deleteOne({ _id: id, actorId: activity.actorId, 'object.collection': { $not: postCollection } });
-  }
-  return res.json({ success: true });
-});
-
-export const requireVisibleActivity = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-  const id = req.params.postId;
-  if (!isObjectIdOrHexString(id)) throw new ErrorUtil('Invalid activity ID.', 400);
-  const [activity] = await ActivityModel.aggregate([
-    { $match: { _id: new Types.ObjectId(id) } }, ...visibleActivityStages(false),
-  ]);
-  if (!activity) throw new ErrorUtil('Post unavailable.', 404);
-  if (postCollection.test(activity.object.collection)) res.locals.sourcePostId = activity.object.id;
-  next();
 });

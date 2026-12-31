@@ -1,7 +1,8 @@
-﻿import { Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { CRUDService } from '../../../utils/baseCRUD';
 import CommentHandler from '../handlers/CommentInteraction.handler';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
+import { deleteComment } from './ContentDeletion.service';
 import { PostModel } from '../model/Post.model';
 import asyncHandler from '../../../middleware/asyncHandler';
 import error from '../../../middleware/error';
@@ -54,7 +55,9 @@ export default class CommentInteractionService extends CRUDService {
       });
       return res.status(200).json({
         success: true,
-        payload: [...result.entries],
+        payload: result.entries.map((comment: { userId: unknown }) => ({
+          ...comment, isAuthor: String(comment.userId) === String((req as AuthenticatedRequest).user._id),
+        })),
         metadata: {
           page,
           pages: Math.ceil(result.metadata[0]?.totalCount / pageSize) || 0,
@@ -171,45 +174,10 @@ export default class CommentInteractionService extends CRUDService {
     }
   });
 
-  /**
-   * Delete a comment (soft delete)
-   * DELETE /post/:postId/comments/:commentId
-   */
-  public deleteComment = asyncHandler(async (req: Request, res: Response) => {
-    try {
-      const { postId, commentId } = req.params;
-      const authReq = req as AuthenticatedRequest;
-      const userId = authReq.user?._id;
-
-      if (!userId) {
-        return res.status(401).json({
-          success: false,
-          message: 'User not authenticated',
-        });
-      }
-
-      const comment = await this.handler.deleteComment(commentId, userId, this.commentScope(authReq));
-
-      if (!comment) {
-        return res.status(404).json({
-          success: false,
-          message: 'Comment not found or you do not have permission to delete it',
-        });
-      }
-
-      if (res.locals.sourcePostId) await PostModel.updateOne(
-        { _id: res.locals.sourcePostId, 'counts.comments': { $gt: 0 } },
-        { $inc: { 'counts.comments': -1 } }, { timestamps: false }
-      );
-
-      return res.status(200).json({
-        success: true,
-        message: 'Comment deleted successfully',
-      });
-    } catch (err) {
-      logger.error({ err, postId: req.params.postId, commentId: req.params.commentId }, '[CommentInteractionService] Error deleting comment.');
-      return error(err, req, res);
-    }
+  public deleteComment = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!req.user?._id) throw new ErrorUtil('Authentication required.', 401);
+    await deleteComment(req.params.commentId, { userId: req.user._id, ...this.commentScope(req) });
+    return res.json({ success: true, message: 'Comment deleted successfully' });
   });
 
   /**
@@ -223,7 +191,7 @@ export default class CommentInteractionService extends CRUDService {
       const comment = await this.handler.getComment(commentId);
 
       if (!comment || String(comment.postId) !== req.params.postId ||
-          !['approved', 'pending'].includes(comment.moderation?.status ?? '')) {
+          !['approved', 'pending', 'limited'].includes(comment.moderation?.status ?? '')) {
         return res.status(404).json({
           success: false,
           message: 'Comment not found',
@@ -232,7 +200,7 @@ export default class CommentInteractionService extends CRUDService {
 
       return res.status(200).json({
         success: true,
-        data: comment,
+        data: { ...comment, isAuthor: String(comment.userId) === String((req as AuthenticatedRequest).user._id) },
       });
     } catch (err) {
       logger.error({ err, commentId: req.params.commentId }, '[CommentInteractionService] Error getting comment.');
@@ -240,47 +208,4 @@ export default class CommentInteractionService extends CRUDService {
     }
   });
 
-  /**
-   * Flag a comment for moderation
-   * POST /post/:postId/comments/:commentId/flag
-   */
-  public flagComment = asyncHandler(async (req: Request, res: Response) => {
-    try {
-      const { commentId } = req.params;
-      const { reason } = req.body;
-      const authReq = req as AuthenticatedRequest;
-      const userId = authReq.user?._id;
-
-      if (!userId) {
-        return res.status(401).json({
-          success: false,
-          message: 'User not authenticated',
-        });
-      }
-
-      if (!reason || reason.trim().length === 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'Flag reason is required',
-        });
-      }
-
-      const comment = await this.handler.flagComment(commentId, userId, reason.trim(), req.params.postId);
-
-      if (!comment) {
-        return res.status(404).json({
-          success: false,
-          message: 'Comment not found',
-        });
-      }
-
-      return res.status(200).json({
-        success: true,
-        message: 'Comment flagged for moderation',
-      });
-    } catch (err) {
-      logger.error({ err, commentId: req.params.commentId }, '[CommentInteractionService] Error flagging comment.');
-      return error(err, req, res);
-    }
-  });
 }

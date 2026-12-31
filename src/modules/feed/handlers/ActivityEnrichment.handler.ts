@@ -41,6 +41,7 @@ export class ActivityEnrichmentHandler {
     // Enrich each activity with both total counts and user state
     for (const activity of activities) {
       const activityId = (activity._id as any).toString();
+      const source = (activity as IActivity & { objectDetails?: { userId?: string } }).objectDetails;
       const totalReactions = reactionCountMap.get(activityId) || 0;
       const reactions = reactionBreakdownMap.get(activityId) || [];
       const totalViews = viewCountMap.get(activityId) || 0;
@@ -61,6 +62,7 @@ export class ActivityEnrichmentHandler {
         reactionBreakdown: this.calculateReactionBreakdown(reactions),
         // Current user's interaction state
         userInteraction: {
+          isAuthor: !!source?.userId && String(source.userId) === String(userId),
           hasReacted: !!userReactionType,
           reactionType: userReactionType || null,
         },

@@ -5,6 +5,7 @@ import asyncHandler from '../../../middleware/asyncHandler';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 import { CRUDService, PaginationOptions } from '../../../utils/baseCRUD';
 import { allowsNotification } from './NotificationPreferences.service';
+import { moderationAlerts } from './ModerationNotifications.service';
 import { MessageModel } from '../../messaging/models/Message';
 import { playerNotificationPath } from '../utils/playerNotificationPath';
 import { NCRUDHandler } from '../handler/NCRUDHandler';
@@ -15,7 +16,7 @@ const signingAlerts = {
   team: ['signing.team.approved', 'signing.team.rejected'],
 };
 const allSigningAlerts = Object.values(signingAlerts).flat();
-const excludeSigningAlerts = { notificationType: { $nin: allSigningAlerts } };
+const ordinaryAlerts = { notificationType: { $nin: [...allSigningAlerts, ...moderationAlerts] } };
 
 function inboxRecipients(req: AuthenticatedRequest) {
   return [req.user._id, ...Object.values(req.user.profileRefs ?? {})]
@@ -25,15 +26,23 @@ function inboxRecipients(req: AuthenticatedRequest) {
 
 export class NCRUDService extends CRUDService {
   protected resourceScope(req: AuthenticatedRequest) {
-    if (req.imposter) return { userTo: new Types.ObjectId(req.imposter.teamId), ...excludeSigningAlerts };
+    if (req.imposter) return { userTo: new Types.ObjectId(req.imposter.teamId), ...ordinaryAlerts };
     const role = req.headers['x-service-name'];
     const inbox = role === 'admin'
-      ? { userTo: { $in: inboxRecipients(req) }, ...excludeSigningAlerts }
-      : excludeSigningAlerts;
-    if (role !== 'athlete' && role !== 'team' && role !== 'admin') return inbox;
-    if (role === 'admin' && !req.user.permissions?.includes('admin')) return inbox;
+      ? { userTo: { $in: inboxRecipients(req) }, ...ordinaryAlerts }
+      : ordinaryAlerts;
+    const personal: string[] = [];
+    // A moderation notice belongs to the account, even in a shared team inbox.
+    // Clients can mark it read but cannot rewrite or forward it.
+    const editing = req.params.id && (req.method === 'PUT' || req.method === 'POST');
+    if (!editing || (typeof req.body?.opened === 'boolean' && Object.keys(req.body).length === 1)) {
+      personal.push(...moderationAlerts);
+    }
     // A linked profile must not read or dismiss another portal's signing alerts.
-    return { $or: [inbox, { userTo: new Types.ObjectId(req.user._id), notificationType: { $in: signingAlerts[role] } }] };
+    if (role === 'athlete' || role === 'team' || (role === 'admin' && req.user.permissions?.includes('admin'))) {
+      personal.push(...signingAlerts[role]);
+    }
+    return { $or: [inbox, { userTo: new Types.ObjectId(req.user._id), notificationType: { $in: personal } }] };
   }
   protected scopedFilters = ['opened', 'userTo', 'userFrom', 'notificationType', 'entityId', 'createdAt', 'updatedAt', '_id'];
 
@@ -99,6 +108,9 @@ export class NCRUDService extends CRUDService {
 
   public checkDelivery = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const { userTo, notificationType } = req.body;
+    if (moderationAlerts.includes(notificationType)) {
+      return res.status(403).json({ message: 'Moderation notices are created by the review workflow.' });
+    }
     if (allSigningAlerts.includes(notificationType)) {
       return res.status(403).json({ message: 'Signing alerts are created by the review workflow.' });
     }
@@ -109,6 +121,9 @@ export class NCRUDService extends CRUDService {
   });
 
   public openedOnly = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (moderationAlerts.includes(req.body?.notificationType)) {
+      return res.status(403).json({ message: 'Moderation notices are created by the review workflow.' });
+    }
     if (allSigningAlerts.includes(req.body?.notificationType)) {
       return res.status(403).json({ message: 'Signing alerts are created by the review workflow.' });
     }

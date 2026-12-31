@@ -49,6 +49,8 @@ export interface Post extends mongoose.Document {
   editHistory?: { editedAt: Date; note?: string }[]; // lightweight audit
 
   activityIds?: mongoose.Types.ObjectId[];
+  pendingReportCount?: number;
+  reportEscalation?: 'priority' | 'auto-hidden';
   // Soft delete & moderation
   isDeleted: boolean;
   deletedAt?: Date;
@@ -141,6 +143,8 @@ const PostSchema = new Schema(
 
     // Keep the interaction keys even after the one-year activity TTL.
     activityIds: { type: [Schema.Types.ObjectId], select: false, default: undefined },
+    pendingReportCount: { type: Number, select: false, min: 0 },
+    reportEscalation: { type: String, enum: ['priority', 'auto-hidden'], select: false },
     isDeleted: { type: Boolean, default: false, index: true },
     deletedAt: { type: Date },
 
@@ -171,6 +175,8 @@ const PostSchema = new Schema(
 
 // Core feed index (time-ordered reads)
 PostSchema.index({ createdAt: -1 });
+PostSchema.index({ reportEscalation: -1, pendingReportCount: -1, createdAt: -1, _id: -1 },
+  { partialFilterExpression: { pendingReportCount: { $gt: 0 } } });
 // Useful feed filters
 PostSchema.index({ authorId: 1, createdAt: -1 });
 PostSchema.index({ sport: 1, createdAt: -1 });

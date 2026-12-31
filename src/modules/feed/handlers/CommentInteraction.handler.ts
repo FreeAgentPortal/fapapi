@@ -15,7 +15,7 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
       postId: new mongoose.Types.ObjectId(postId),
       isDeleted: false,
       'moderation.status': { $in: ['approved', 'pending'] },
-      $and: [...options.filters],
+      ...(options.filters.length && { $and: options.filters }),
       ...(options.query.length > 0 && { $or: options.query }),
     };
 
@@ -90,27 +90,6 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
   }
 
   /**
-   * Soft delete a comment
-   */
-  async deleteComment(commentId: string, userId: string, scope: object = {}): Promise<(PostCommentDoc & Document) | null> {
-    const comment = await this.Schema.findOneAndUpdate(
-      {
-        _id: commentId,
-        ...scope,
-        userId,
-        isDeleted: false,
-      },
-      {
-        isDeleted: true,
-        deletedAt: new Date(),
-      },
-      { new: true }
-    );
-
-    return comment;
-  }
-
-  /**
    * Get a single comment by ID
    */
   async getComment(commentId: string): Promise<(PostCommentDoc & Document) | null> {
@@ -122,31 +101,6 @@ export default class CommentHandler extends CRUDHandler<PostCommentDoc & Documen
       .lean();
 
     return comment as (PostCommentDoc & Document) | null;
-  }
-
-  /**
-   * Flag a comment for moderation
-   */
-  async flagComment(commentId: string, userId: string, reason: string, postId: string): Promise<(PostCommentDoc & Document) | null> {
-    const comment = await this.Schema.findOneAndUpdate(
-      {
-        _id: commentId,
-        postId,
-        isDeleted: false,
-      },
-      {
-        $set: {
-          'moderation.status': 'flagged',
-          'moderation.flagReason': reason,
-        },
-        $addToSet: {
-          'moderation.flaggedBy': userId,
-        },
-      },
-      { new: true }
-    );
-
-    return comment;
   }
 
   /**

@@ -1,10 +1,12 @@
-import { passive, teamRoutes } from '../../auth/imposter/policy';
+import { ordinaryOnly, passive, teamRoutes } from '../../auth/imposter/policy';
 import { PostInteractionService } from '../services/PostInteraction.service';
-import { requireVisibleActivity } from '../handlers/PostModeration.handler';
+import { requireVisibleActivity } from '../handlers/PostAccess.handler';
+import { submitReport } from '../handlers/PostReport.handler';
 import CommentInteractionService from '../services/CommentInteraction.service';
 
 export function registerInteractions(team: ReturnType<typeof teamRoutes>) {
   team.use('/:postId/:interaction', requireVisibleActivity);
+  team.post('/:postId/reports', ordinaryOnly, submitReport);
   const service = new PostInteractionService();
   const commentService = new CommentInteractionService();
 
@@ -107,11 +109,6 @@ export function registerInteractions(team: ReturnType<typeof teamRoutes>) {
    */
   team.delete('/:postId/comments/:commentId', commentService.deleteComment);
 
-  /**
-   * @route   POST /api/v1/feed/post/:postId/comments/:commentId/flag
-   * @desc    Flag a comment for moderation
-   * @access  Private
-   * @body    { reason: string }
-   */
-  team.post('/:postId/comments/:commentId/flag', commentService.flagComment);
+  team.post('/:postId/comments/:commentId/reports', ordinaryOnly, submitReport);
+  team.post('/:postId/comments/:commentId/flag', ordinaryOnly, submitReport);
 }

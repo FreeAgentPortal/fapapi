@@ -2,7 +2,7 @@ import { teamRoutes } from '../../auth/imposter/policy';
 import express from 'express';
 import { AuthMiddleware } from '../../../middleware/AuthMiddleware'; 
 import { ActivityService } from '../services/Activity.service';
-import { deleteActivity } from '../handlers/PostModeration.handler';
+import { deleteActivity } from '../handlers/ContentDeletion.handler';
 
 const router = express.Router();
 

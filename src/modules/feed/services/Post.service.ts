@@ -2,7 +2,7 @@ import { NextFunction, Response } from 'express';
 import { AuthenticatedRequest } from '../../../types/AuthenticatedRequest';
 import asyncHandler from '../../../middleware/asyncHandler';
 import { CRUDService } from '../../../utils/baseCRUD';
-import { authorScope } from '../handlers/PostModeration.handler';
+import { authorScope } from '../util/postAccess';
 import { PostHandler } from '../handlers/Post.handler';
 import { ActivityClient } from '../util/ActivityClient';
 import { mapPostCreated } from '../util/mapPostCreated';
